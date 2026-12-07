@@ -107,20 +107,17 @@ class TruncationFuzzTest {
         expectClone(ErrorCode.UNKNOWN_CONTAINER_LAYOUT) {
             openThrowing("eocd-only", byteArrayOf(0x50, 0x4B, 5, 6) + ByteArray(18))
         }
-        expectClone(ErrorCode.UNSAFE_ARCHIVE_PATH) {
+        expectClone(ErrorCode.UNSAFE_ARCHIVE_PATH, "../escape.apk") {
             val evil = File(tmp.root, "evil.zip")
             buildZip(evil, listOf("../escape.apk" to byteArrayOf(1)))
             openThrowing("unsafe-path", evil.readBytes())
         }
-        // A zip that carries a garbage AndroidManifest.xml is a typed failure, never a crash.
-        val garbageManifest = File(tmp.root, "garbage-manifest.apk")
-        buildZip(garbageManifest, listOf("AndroidManifest.xml" to ByteArray(100) { 0x41 }))
-        val code = openBounded("garbage-manifest", garbageManifest.readBytes())?.code
-            ?: run { fail("garbage manifest was accepted"); error("unreachable") }
-        assertTrue(
-            "unexpected code $code",
-            code in setOf(ErrorCode.MALFORMED_AXML, ErrorCode.INVALID_APK, ErrorCode.INVALID_SOURCE_SIGNATURE),
-        )
+        // A zip that carries a garbage AndroidManifest.xml is MALFORMED_AXML with the member attached.
+        expectClone(ErrorCode.MALFORMED_AXML, "garbage-manifest.apk") {
+            val garbageManifest = File(tmp.root, "garbage-manifest.apk")
+            buildZip(garbageManifest, listOf("AndroidManifest.xml" to ByteArray(100) { 0x41 }))
+            openThrowing("garbage-manifest.apk", garbageManifest.readBytes())
+        }
     }
 
     /** Bounded mutation: flip 1..16 bytes, never grow the input. */

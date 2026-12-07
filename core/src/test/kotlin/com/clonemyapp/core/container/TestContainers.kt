@@ -226,31 +226,67 @@ internal fun expectClone(code: ErrorCode, member: String? = null, block: () -> U
 internal data class SyntheticVariant(
     val number: Int? = null,
     val sdkMins: List<Int> = emptyList(),
+    val sdkAlternatives: List<Int> = emptyList(),
     val abis: List<Int> = emptyList(),
-    val dpiValues: List<Int> = emptyList(),
+    val abiAlternatives: List<Int> = emptyList(),
+    val densities: List<SyntheticDensity> = emptyList(),
+    val densityAlternatives: List<SyntheticDensity> = emptyList(),
     val tcf: Boolean = false,
     val multiAbi: Boolean = false,
-    val delivery: Int = 1,
+    val requiresSdkRuntime: Boolean = false,
+    /** null omits module_metadata entirely (an APK set that declares no delivery). */
+    val delivery: Int? = 1,
     val paths: List<String>,
 )
+
+/** ScreenDensity oneof: exactly one of density_dpi (field 2) or density_alias (field 1). */
+internal data class SyntheticDensity(val dpi: Int? = null, val alias: Int? = null)
 
 /** One BuildApksResult with the given variants (field 1 repeated). */
 internal fun syntheticToc(variants: List<SyntheticVariant>): ByteArray =
     Pb.concat(variants.map { Pb.bytesField(1, encodeVariant(it)) })
 
+private fun sdkVersionMessage(min: Int): ByteArray = Pb.bytesField(1, Pb.varintField(1, min.toLong()))
+
+private fun densityMessage(d: SyntheticDensity): ByteArray = when {
+    d.alias != null -> Pb.varintField(1, d.alias.toLong())
+    d.dpi != null -> Pb.varintField(2, d.dpi.toLong())
+    else -> byteArrayOf()
+}
+
 private fun encodeVariant(v: SyntheticVariant): ByteArray {
-    val sdk = Pb.concat(v.sdkMins.map { Pb.bytesField(1, Pb.bytesField(1, Pb.varintField(1, it.toLong()))) })
-    val abi = Pb.concat(v.abis.map { Pb.bytesField(1, Pb.varintField(1, it.toLong())) })
-    val density = Pb.concat(v.dpiValues.map { Pb.bytesField(1, Pb.varintField(2, it.toLong())) })
+    val sdkValues = v.sdkMins.map { Pb.bytesField(1, sdkVersionMessage(it)) }
+    val sdkAlts = v.sdkAlternatives.map { Pb.bytesField(2, sdkVersionMessage(it)) }
+    val abiValues = v.abis.map { Pb.bytesField(1, Pb.varintField(1, it.toLong())) }
+    val abiAlts = v.abiAlternatives.map { Pb.bytesField(2, Pb.varintField(1, it.toLong())) }
+    val densityValues = v.densities.map { Pb.bytesField(1, densityMessage(it)) }
+    val densityAlts = v.densityAlternatives.map { Pb.bytesField(2, densityMessage(it)) }
     val targeting = Pb.bytesField(
         1,
-        (if (v.sdkMins.isNotEmpty()) Pb.bytesField(1, sdk) else byteArrayOf()) +
-            (if (v.abis.isNotEmpty()) Pb.bytesField(2, abi) else byteArrayOf()) +
-            (if (v.dpiValues.isNotEmpty()) Pb.bytesField(3, density) else byteArrayOf()) +
-            (if (v.multiAbi) Pb.bytesField(4, byteArrayOf()) else byteArrayOf()) +
-            (if (v.tcf) Pb.bytesField(5, Pb.varintField(1, 1)) else byteArrayOf()),
+        Pb.concat(
+            listOfNotNull(
+                if (sdkValues.isNotEmpty() || sdkAlts.isNotEmpty()) {
+                    Pb.bytesField(1, Pb.concat(sdkValues + sdkAlts))
+                } else {
+                    null
+                },
+                if (abiValues.isNotEmpty() || abiAlts.isNotEmpty()) {
+                    Pb.bytesField(2, Pb.concat(abiValues + abiAlts))
+                } else {
+                    null
+                },
+                if (densityValues.isNotEmpty() || densityAlts.isNotEmpty()) {
+                    Pb.bytesField(3, Pb.concat(densityValues + densityAlts))
+                } else {
+                    null
+                },
+                if (v.multiAbi) Pb.bytesField(4, byteArrayOf()) else null,
+                if (v.tcf) Pb.bytesField(5, Pb.varintField(1, 1)) else null,
+                if (v.requiresSdkRuntime) Pb.bytesField(6, Pb.varintField(1, 1)) else null,
+            ),
+        ),
     )
-    val moduleMetadata = Pb.bytesField(1, Pb.varintField(6, v.delivery.toLong()))
+    val moduleMetadata = v.delivery?.let { Pb.bytesField(1, Pb.varintField(6, it.toLong())) } ?: byteArrayOf()
     val descriptions = Pb.concat(v.paths.map { Pb.bytesField(2, Pb.stringField(2, it)) })
     val apkSet = Pb.bytesField(2, moduleMetadata + descriptions)
     val number = v.number?.let { Pb.varintField(3, it.toLong()) } ?: byteArrayOf()
