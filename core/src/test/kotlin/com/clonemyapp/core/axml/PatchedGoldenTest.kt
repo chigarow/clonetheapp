@@ -45,7 +45,7 @@ class PatchedGoldenTest {
                 val app = doc.elements.single { doc.stringPool[it.name] == "application" }
                 doc.removeAttribute(app, app.attributes.single { doc.stringPool[it.name] == "label" })
             }
-            val patched = ManifestPatcher.patch(doc.encode(), RewritePlan(old, new, mapOf("$old.data" to "$new.data"), emptyMap(), label))
+            val patched = ManifestPatcher.patch(doc.encode(), RewritePlan(old, new, mapOf("$old.data" to "$new.data"), emptyMap(), label), "golden.apk")
             val name = if (insert) "patched-golden-insert.apk" else "patched-golden.apk"
             ZipFile(source).use { zip -> ZipOutputStream(File(output, name).outputStream()).use { out ->
                 zip.entries().asSequence().forEach { entry ->

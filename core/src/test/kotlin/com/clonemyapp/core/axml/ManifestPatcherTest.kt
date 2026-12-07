@@ -18,9 +18,9 @@ class ManifestPatcherTest {
         return AxmlAttribute(if (ns) d.stringPool.intern(ANDROID) else -1, d.stringPool.intern(name), i, TypedValue(3, i)).also { d.addAttribute(e, it) }
     }
     private fun value(d: AxmlDocument, e: StartElement, name: String) = e.attributes.single { d.stringPool[it.name] == name }.let { d.stringPool[it.value.data] }
-    private fun patch(d: AxmlDocument, p: RewritePlan = plan()) = AxmlDocument.parse(ManifestPatcher.patch(d.encode(), p))
+    private fun patch(d: AxmlDocument, p: RewritePlan = plan()) = AxmlDocument.parse(ManifestPatcher.patch(d.encode(), p, "base.apk"))
     private fun error(code: ErrorCode, d: AxmlDocument) {
-        try { patch(d); fail("Expected $code") } catch (e: CloneException) { assertEquals(code, e.code) }
+        try { patch(d); fail("Expected $code") } catch (e: CloneException) { assertEquals(code, e.code); assertEquals("base.apk", e.member) }
     }
 
     @Test fun classExpansionTable() {
@@ -90,6 +90,26 @@ class ManifestPatcherTest {
         }
     }
 
+    @Test fun unresolvableValueIdentifiesMemberElementAndValue() =
+        rejectedValue("taskAffinity", ErrorCode.UNRESOLVABLE_MANIFEST_VALUE)
+
+    @Test fun unsupportedClassIdentifiesMemberElementAndValue() =
+        rejectedValue("name", ErrorCode.UNSUPPORTED_REQUIRED_MANIFEST_REWRITE)
+
+    private fun rejectedValue(name: String, code: ErrorCode) {
+        val d = doc()
+        val a = add(d, app(d), name, "@string/offending")
+        a.value = TypedValue(1, 0x7f010000)
+        try { patch(d); fail("Expected $code") } catch (e: CloneException) {
+            assertEquals(code, e.code)
+            assertEquals("base.apk", e.member)
+            val detail = requireNotNull(e.detail)
+            assertTrue(detail, detail.contains("application/$name"))
+            assertTrue(detail, detail.contains("@string/offending"))
+            assertTrue(detail, detail.contains("0x7f010000"))
+        }
+    }
+
     @Test fun typedRejections() {
         val shared = doc(); add(shared, shared.elements.first(), "sharedUserId", "uid"); error(ErrorCode.SHARED_USER_ID_UNSUPPORTED, shared)
         val tree = doc(); tree.addElement(tree.elements.first(), "permission-tree"); error(ErrorCode.PERMISSION_TREE_UNSUPPORTED, tree)
@@ -100,7 +120,7 @@ class ManifestPatcherTest {
                 val a = add(d, e, name, if (name == "authorities") "one" else ".Main")
                 if (!styled) a.value = TypedValue(1, 0x7f010000)
                 val input = if (styled) withStyle(d, a.value.data) else d.encode()
-                try { ManifestPatcher.patch(input, plan()); fail("Expected $code styled=$styled") } catch (ex: CloneException) { assertEquals(code, ex.code) }
+                try { ManifestPatcher.patch(input, plan(), "split_config.arm64_v8a.apk"); fail("Expected $code styled=$styled") } catch (ex: CloneException) { assertEquals(code, ex.code); assertEquals("split_config.arm64_v8a.apk", ex.member) }
             }
         }
     }
