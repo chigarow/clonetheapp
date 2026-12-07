@@ -1,0 +1,133 @@
+package com.clonemyapp.ui
+
+import com.clonemyapp.adapters.AppEntry
+import com.clonemyapp.adapters.InstallAdapter
+import com.clonemyapp.adapters.InstallIntent
+import com.clonemyapp.adapters.InstallOutcome
+import com.clonemyapp.adapters.InstalledAppsAdapter
+import com.clonemyapp.adapters.OutputStore
+import com.clonemyapp.adapters.SafAdapter
+import com.clonemyapp.core.container.CloneArtifact
+import com.clonemyapp.core.pipeline.CloneSpec
+import com.clonemyapp.domain.CloneState
+import com.clonemyapp.domain.SourceSummary
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/** Fix-round 1 ViewModel tests: pending install path (F1) and run-lifecycle hygiene (F3). */
+class CloneViewModelTest {
+
+    private companion object {
+        val summary = SourceSummary("com.foo", "Photos", resolvedLabel = "Photos")
+        val artifact = CloneArtifact.SingleApk(File("/fake/photos-clone.apk"))
+    }
+
+    private class FakeSaf : SafAdapter {
+        override fun openApk(onPicked: (SourceSummary) -> Unit) = onPicked(summary)
+    }
+
+    private class FakeInstalled : InstalledAppsAdapter {
+        override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+    }
+
+    private class FakeInstall : InstallAdapter {
+        var outcome: InstallOutcome = InstallOutcome.Success
+        override fun install(
+            members: List<File>,
+            clonePackage: String,
+            intent: InstallIntent,
+            onResult: (InstallOutcome) -> Unit,
+        ) = onResult(outcome)
+    }
+
+    private val fakeOutput = object : OutputStore {
+        override fun keep(artifact: CloneArtifact): List<File> = listOf(
+            when (artifact) {
+                is CloneArtifact.SingleApk -> artifact.file
+                is CloneArtifact.ApksArchive -> artifact.file
+            },
+        )
+
+        override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+    }
+
+    private val instantRun: suspend (CloneSpec, (String, Int) -> Unit) -> CloneArtifact = { spec, _ ->
+        CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+    }
+
+    private fun vm(
+        install: InstallAdapter = FakeInstall(),
+        runPipeline: suspend (CloneSpec, (String, Int) -> Unit) -> CloneArtifact = instantRun,
+    ) = CloneViewModel(
+        saf = FakeSaf(),
+        installedApps = FakeInstalled(),
+        installAdapter = install,
+        output = fakeOutput,
+        runPipeline = runPipeline,
+        scope = CoroutineScope(Dispatchers.Unconfined),
+    )
+
+    // --- FIX 1: pending install user action path ---
+
+    @Test fun `pending user action holds install pending then completes to done`() {
+        val fakeInstall = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(intentSender = null) }
+        val vm = vm(install = fakeInstall)
+        vm.pickApkFile()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val cloned = CloneArtifact.SingleApk(File("/fake/clones/com.foo2.apk"))
+        assertEquals(CloneState.Done(cloned, null), vm.state)
+        vm.install()
+        assertEquals("pending action must hold InstallPending", CloneState.InstallPending(intentSender = null), vm.state)
+        vm.installActionCompleted() // simulated launcher result
+        assertEquals(CloneState.Done(cloned, null), vm.state)
+    }
+
+    // --- FIX 3: run-lifecycle hygiene ---
+
+    @Test fun `cancel mid run ignores stale success`() {
+        val gate = CompletableDeferred<CloneArtifact>()
+        val vm = vm { _, _ -> gate.await() }
+        vm.pickApkFile()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertTrue(vm.state is CloneState.Running || vm.state is CloneState.FormConfirmed)
+        vm.cancel()
+        assertEquals(CloneState.Idle, vm.state)
+        gate.complete(artifact) // stale run completes after cancel
+        assertEquals("stale terminal must not replace the canceled state", CloneState.Idle, vm.state)
+    }
+
+    @Test fun `stale run terminal after cancel and restart is ignored`() {
+        val gate1 = CompletableDeferred<CloneArtifact>()
+        val gate2 = CompletableDeferred<CloneArtifact>()
+        var active: CompletableDeferred<CloneArtifact> = gate1
+        val vm = vm { _, _ -> active.await() }
+        vm.pickApkFile()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // run 1, suspended on gate1
+        vm.cancel()
+        assertEquals(CloneState.Idle, vm.state)
+        vm.pickApkFile()
+        active = gate2
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // run 2, suspended on gate2
+        assertTrue(vm.state !is CloneState.Done)
+        gate1.complete(artifact) // STALE run-1 terminal arrives during run 2
+        assertEquals("stale terminal must not land in the restarted run", false, vm.state is CloneState.Done)
+        gate2.complete(artifact)
+        assertEquals(CloneState.Done(artifact, null), vm.state)
+    }
+
+    @Test fun `double submit while a run is active starts exactly one run`() {
+        val gate = CompletableDeferred<Unit>()
+        var runs = 0
+        val vm = vm { _, _ -> runs++; gate.await(); artifact }
+        vm.pickApkFile()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals("second submit must not start another run", 1, runs)
+        gate.complete(Unit)
+    }
+}

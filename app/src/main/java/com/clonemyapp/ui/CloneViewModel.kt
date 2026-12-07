@@ -16,6 +16,7 @@ import com.clonemyapp.domain.CloneStateMachine
 import com.clonemyapp.domain.SourceSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -42,6 +43,8 @@ class CloneViewModel(
     val canKeep: Boolean get() = machine.canKeep
     val canExport: Boolean get() = machine.canExport
     val artifact: CloneArtifact? get() = (state as? CloneState.Done)?.artifact
+    val pendingIntentSender: android.content.IntentSender?
+        get() = (state as? CloneState.InstallPending)?.intentSender
 
     fun listInstalled(): List<AppEntry> = installedApps.listInstalled()
 
@@ -69,25 +72,40 @@ class CloneViewModel(
         if (state is CloneState.FormConfirmed) startRun()
     }
 
-    fun cancel() = dispatch(CloneEvent.Canceled)
+    fun cancel() {
+        runJob?.cancel()
+        runGeneration += 1 // invalidate any emissions from the cancelled run
+        installGeneration += 1
+        dispatch(CloneEvent.Canceled)
+    }
 
     fun install() {
         val spec = activeSpec ?: return
         val toInstall = artifact ?: return
         dispatch(CloneEvent.InstallRequested)
         if (state !is CloneState.InstallPending) return
-        scope.launch {
-            val members = when (toInstall) {
-                is CloneArtifact.ApksArchive -> toInstall.members
-                is CloneArtifact.SingleApk -> listOf(toInstall.file)
-            }
-            when (val outcome = installAdapter.install(members, spec.clonePackage, InstallIntent.FreshInstall)) {
+        installGeneration += 1
+        val gen = installGeneration
+        val members = when (toInstall) {
+            is CloneArtifact.ApksArchive -> toInstall.members
+            is CloneArtifact.SingleApk -> listOf(toInstall.file)
+        }
+        installAdapter.install(members, spec.clonePackage, InstallIntent.FreshInstall) { outcome ->
+            if (installGeneration != gen) return@install // stale install outcome
+            when (outcome) {
                 is InstallOutcome.PendingUserAction -> dispatch(CloneEvent.InstallUserActionReady(outcome.intentSender))
                 is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(outcome.code))
                 InstallOutcome.Success -> dispatch(CloneEvent.InstallCompleted())
             }
         }
     }
+
+    /**
+     * Launcher result for the pending install user action (MainActivity.onActivityResult).
+     * The machine applies it only in InstallPending; blocked-by codes arrive from the
+     * adapter's status callback (T12) via InstallCompleted(code).
+     */
+    fun installActionCompleted() = dispatch(CloneEvent.InstallCompleted())
 
     fun keep() {
         val toKeep = artifact ?: return
@@ -100,14 +118,24 @@ class CloneViewModel(
     }
 
     private var activeSpec: CloneSpec? = null
+    @Volatile private var runGeneration = 0L
+    @Volatile private var installGeneration = 0L
+    private var runJob: Job? = null
 
     private fun startRun() {
         val spec = (state as? CloneState.FormConfirmed)?.spec ?: return
+        if (runJob?.isActive == true) return // no second run while one is active
+        runGeneration += 1
+        val gen = runGeneration
         activeSpec = spec
-        scope.launch {
+        runJob = scope.launch {
             try {
-                dispatch(CloneEvent.Succeeded(runPipeline(spec) { stage, pct -> dispatch(CloneEvent.Progress(stage, pct)) }))
+                val artifact =
+                    runPipeline(spec) { stage, pct -> if (runGeneration == gen) dispatch(CloneEvent.Progress(stage, pct)) }
+                if (runGeneration != gen) return@launch // stale run terminal
+                dispatch(CloneEvent.Succeeded(artifact))
             } catch (e: CloneException) {
+                if (runGeneration != gen) return@launch
                 dispatch(CloneEvent.Failure(e.code, e.member))
             }
         }

@@ -66,7 +66,7 @@ class CloneStateMachineTest {
         pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 40))
         machine.dispatch(CloneEvent.Succeeded(artifact))
         machine.dispatch(CloneEvent.InstallRequested)
-        assertEquals(CloneState.InstallPending, machine.state)
+        assertEquals(CloneState.InstallPending(), machine.state)
         assertFalse(machine.keepScreenOn)
     }
 
@@ -87,7 +87,7 @@ class CloneStateMachineTest {
         pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 40))
         machine.dispatch(CloneEvent.Succeeded(artifact))
         machine.dispatch(CloneEvent.InstallRequested)
-        assertEquals(CloneState.InstallPending, machine.state)
+        assertEquals(CloneState.InstallPending(), machine.state)
         machine.dispatch(CloneEvent.InstallCompleted())
         assertEquals(CloneState.Done(artifact, null), machine.state)
     }
@@ -97,7 +97,7 @@ class CloneStateMachineTest {
         machine.dispatch(CloneEvent.Succeeded(artifact))
         machine.dispatch(CloneEvent.InstallRequested)
         machine.dispatch(CloneEvent.InstallUserActionReady(intentSender = null))
-        assertEquals(CloneState.InstallPending, machine.state)
+        assertEquals(CloneState.InstallPending(), machine.state)
         assertFalse(machine.keepScreenOn)
     }
 
@@ -220,5 +220,40 @@ class CloneStateMachineTest {
         assertTrue(machine.state is CloneState.SourceReady)
         machine.dispatch(CloneEvent.FormSubmitted("one", "x", keepOriginalLabel = false))
         assertTrue(machine.state is CloneState.SourceReady)
+    }
+
+    // --- Fix round 1, FIX 2: early terminals from FormConfirmed ---
+
+    @Test fun `failure before first progress from form confirmed`() {
+        pick(); confirm()
+        machine.dispatch(CloneEvent.Failure(ErrorCode.INVALID_APK, "base.apk"))
+        assertEquals(CloneState.Failed(ErrorCode.INVALID_APK, "base.apk"), machine.state)
+        assertFalse(machine.keepScreenOn)
+    }
+
+    @Test fun `succeeded before first progress from form confirmed`() {
+        pick(); confirm()
+        machine.dispatch(CloneEvent.Succeeded(artifact))
+        assertEquals(CloneState.Done(artifact, null), machine.state)
+    }
+
+    // --- Fix round 1, FIX 1: pending install user action ---
+
+    @Test fun `install user action ready from install pending stores sender in state`() {
+        pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 40))
+        machine.dispatch(CloneEvent.Succeeded(artifact))
+        machine.dispatch(CloneEvent.InstallRequested)
+        machine.dispatch(CloneEvent.InstallUserActionReady(null))
+        assertEquals(CloneState.InstallPending(intentSender = null), machine.state)
+        assertFalse(machine.keepScreenOn)
+    }
+
+    @Test fun `install user action ready from running is accepted and stored for the next request`() {
+        pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 40))
+        machine.dispatch(CloneEvent.InstallUserActionReady(null))
+        assertTrue("sender while still running must not disturb the run", machine.state is CloneState.Running)
+        machine.dispatch(CloneEvent.Succeeded(artifact))
+        machine.dispatch(CloneEvent.InstallRequested)
+        assertEquals(CloneState.InstallPending(intentSender = null), machine.state)
     }
 }

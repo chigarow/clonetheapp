@@ -2,6 +2,7 @@ package com.clonemyapp.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
@@ -52,8 +53,13 @@ class MainActivity : Activity() {
     }
 
     private val fakeInstall = object : InstallAdapter {
-        override fun install(members: List<File>, clonePackage: String, intent: InstallIntent): InstallOutcome =
-            InstallOutcome.Success
+        var outcome: InstallOutcome = InstallOutcome.Success
+        override fun install(
+            members: List<File>,
+            clonePackage: String,
+            intent: InstallIntent,
+            onResult: (InstallOutcome) -> Unit,
+        ) = onResult(outcome)
     }
 
     private val fakeOutput = object : OutputStore {
@@ -83,6 +89,9 @@ class MainActivity : Activity() {
     private lateinit var vm: CloneViewModel
     private var currentScreen = 0
     private var boundSummary: SourceSummary? = null
+    private var launchedInstallAction = false
+
+    private val installRequestCode = 4001
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,6 +106,11 @@ class MainActivity : Activity() {
         render()
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == installRequestCode) vm.installActionCompleted()
+    }
+
     private fun screenFor(state: CloneState): Int = when (state) {
         is CloneState.Idle -> R.layout.screen_sources
         is CloneState.SourceReady, is CloneState.FormConfirmed, is CloneState.Running -> R.layout.screen_form
@@ -107,10 +121,14 @@ class MainActivity : Activity() {
         val state = vm.state
         val screen = screenFor(state)
         if (screen != currentScreen) {
+            // FIX 4: any screen change drops the form binding, so re-picking the same
+            // source (or an installed set that changed in between) rebinds suggestions.
+            boundSummary = null
             currentScreen = screen
             setContentView(screen)
             wire(screen)
         }
+        if (vm.state !is CloneState.InstallPending) launchedInstallAction = false
         when (screen) {
             R.layout.screen_sources -> Unit
             R.layout.screen_form -> renderForm(state)
@@ -204,6 +222,16 @@ class MainActivity : Activity() {
             is CloneState.InstallPending -> {
                 title.setText(R.string.installing)
                 buttons.forEach { it.visibility = View.VISIBLE; it.isEnabled = false }
+                if (!launchedInstallAction) {
+                    launchedInstallAction = true
+                    val sender = vm.pendingIntentSender
+                    if (sender != null) {
+                        startIntentSenderForResult(sender, installRequestCode, null, 0, 0, 0)
+                    } else {
+                        // Fake path: no system confirmation to launch; complete directly.
+                        vm.installActionCompleted()
+                    }
+                }
             }
             is CloneState.Done -> {
                 title.setText(R.string.result_ready)

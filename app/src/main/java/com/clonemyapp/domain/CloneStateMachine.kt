@@ -16,7 +16,15 @@ sealed interface CloneState {
 
     data class FormConfirmed(val spec: CloneSpec) : CloneState
     data class Running(val stage: String, val progressPct: Int) : CloneState
-    data object InstallPending : CloneState
+
+    /**
+     * Awaiting the install user action. [intentSender] is the confirmation to
+     * launch (null until the adapter delivers one; fakes ride null). The
+     * non-null sender cannot be constructed on the JVM, so its carrying is
+     * device-verified (T12 real sender); JVM tests pin acceptance and shape.
+     */
+    data class InstallPending(val intentSender: IntentSender? = null) : CloneState
+
     data class Done(val artifact: CloneArtifact, val installBlockedBy: ErrorCode?) : CloneState
     data class Failed(val code: ErrorCode, val member: String? = null) : CloneState
 }
@@ -50,6 +58,9 @@ class CloneStateMachine {
     var state: CloneState = CloneState.Idle
         private set
     private var lastArtifact: CloneArtifact? = null
+
+    /** Sender delivered while still Running (T12 may fire before the run exits); reused by the next InstallRequested. */
+    private var pendingSender: android.content.IntentSender? = null
 
     /** R5 binding: the flag is held EXACTLY in Running; InstallPending and terminals release it. */
     val keepScreenOn: Boolean get() = state is CloneState.Running
@@ -85,13 +96,28 @@ class CloneStateMachine {
             else -> s
         }
 
-        is CloneEvent.InstallRequested -> if (s is CloneState.Done) CloneState.InstallPending else s
-        is CloneEvent.InstallUserActionReady -> s
+        is CloneEvent.InstallRequested -> if (s is CloneState.Done) CloneState.InstallPending(pendingSender) else s
+
+        // Accepted from Running (stored for the next InstallRequested) and InstallPending
+        // (carried by the state for the UI launcher).
+        is CloneEvent.InstallUserActionReady -> when (s) {
+            is CloneState.Running -> {
+                pendingSender = e.intentSender; s
+            }
+            is CloneState.InstallPending -> s.copy(intentSender = e.intentSender)
+            else -> s
+        }
         is CloneEvent.InstallCompleted ->
             if (s is CloneState.InstallPending) lastArtifact?.let { CloneState.Done(it, e.blockedBy) } ?: s else s
-        is CloneEvent.Succeeded -> if (s is CloneState.Running) CloneState.Done(e.artifact, null) else s
+        is CloneEvent.Succeeded ->
+            if (s is CloneState.Running || s is CloneState.FormConfirmed) CloneState.Done(e.artifact, null) else s
+
         is CloneEvent.Failure ->
-            if (s is CloneState.Running || s is CloneState.InstallPending) CloneState.Failed(e.code, e.member) else s
+            if (s is CloneState.Running || s is CloneState.FormConfirmed || s is CloneState.InstallPending) {
+                CloneState.Failed(e.code, e.member)
+            } else {
+                s
+            }
         is CloneEvent.Canceled -> CloneState.Idle
     }
 
