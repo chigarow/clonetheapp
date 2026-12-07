@@ -9,6 +9,7 @@ import com.clonemyapp.core.container.ContainerReader
 import com.clonemyapp.core.container.DeviceProfile
 import com.clonemyapp.core.container.MemberFacts
 import com.clonemyapp.core.error.CloneException
+import com.clonemyapp.core.error.ErrorCode.INPUT_UNREADABLE
 import com.clonemyapp.core.error.ErrorCode.INVALID_APK
 import com.clonemyapp.core.error.ErrorCode.REBUILD_VALIDATION_FAILED
 import com.clonemyapp.core.keys.CloneKeyHandle
@@ -29,6 +30,16 @@ import java.util.zip.ZipFile
  * Wires the completed components into the pinned clone sequence; it owns no
  * transformation logic of its own beyond the pinned structural and alignment
  * checks. Component CloneExceptions propagate unchanged.
+ *
+ * v1 signing is a set-wide decision: every member's [ApkSignerService.requiresV1]
+ * minSdk is consulted and [MemberFacts.minSdk] is null when the manifest has no
+ * usable numeric minSdkVersion (missing uses-sdk or literal-only), which the
+ * T6 policy treats as v1-required.
+ *
+ * Artifact lifetime: a [CloneArtifact.SingleApk] is a self-contained copy in
+ * outDir. A set's [CloneArtifact.ApksArchive.members] live under the pipeline
+ * workDir and remain valid only until that directory is deleted; only the outer
+ * archive is published to outDir.
  */
 class ClonePipeline(
     private val reader: ContainerReader = ContainerReader(),
@@ -43,10 +54,12 @@ class ClonePipeline(
     private val apksWriter: ApksWriter = ApksWriter(),
 ) {
     fun run(source: ApkSource, spec: CloneSpec, workDir: File, outDir: File, device: DeviceProfile): CloneArtifact {
+        // Run-owned scratch: reader extraction dirs (flat|bundletool|apkm|xapk) and
+        // the rebuilt/signed intermediates all land inside one cleanup boundary.
         val scratch = File(workDir, "clone-pipeline")
         try {
             // 1. Open + inspect + validate (T7); device-variant selection is inside.
-            val set = reader.open(source, workDir, device)
+            val set = reader.open(source, scratch, device)
             // 2. Total, collision-checked set-wide plan (T4b).
             val manifests = set.members.mapIndexed { index, file -> readManifest(file, set.facts[index].fileName) }
             val base = set.facts.first { it.splitName == null }
@@ -79,19 +92,29 @@ class ClonePipeline(
             // 9-10. Assemble: one member is a bare APK; a set goes through the writer
             // and only ApksArchive.members are installable.
             outDir.mkdirs()
-            return if (signed.size == 1) publishSingle(signed[0], artifactName(spec), outDir)
+            return if (signed.size == 1) publishSingle(signed[0], artifactName(spec, archive = false), outDir)
             else publishArchive(signed, set.facts, base, spec, key, outDir)
         } catch (e: Throwable) {
-            // Best-effort scratch cleanup; it never masks the typed error below.
-            scratch.deleteRecursively()
+            // Best-effort scratch cleanup; it never masks the primary typed error.
+            try {
+                scratch.deleteRecursively()
+            } catch (ignored: Exception) {
+                // Cleanup failure must not replace the propagated error.
+            }
             throw e
         }
     }
 
-    private fun readManifest(file: File, member: String): ByteArray = ZipFile(file).use { zip ->
-        val entry = zip.getEntry(MANIFEST_ENTRY)
-            ?: throw CloneException(INVALID_APK, member, "AndroidManifest.xml missing")
-        zip.getInputStream(entry).use { it.readBytes() }
+    private fun readManifest(file: File, member: String): ByteArray = try {
+        ZipFile(file).use { zip ->
+            val entry = zip.getEntry(MANIFEST_ENTRY)
+                ?: throw CloneException(INVALID_APK, member, "AndroidManifest.xml missing")
+            zip.getInputStream(entry).use { it.readBytes() }
+        }
+    } catch (e: CloneException) {
+        throw e
+    } catch (e: IOException) {
+        throw CloneException(INPUT_UNREADABLE, member, "${e.javaClass.simpleName} reading manifest: ${e.message}")
     }
 
     private fun requireRebuiltManifest(rebuilt: File, clonePackage: String, member: String) {
@@ -104,58 +127,74 @@ class ClonePipeline(
         } catch (e: IOException) {
             throw validation(member, "rebuilt APK is not a readable archive: ${e.message}")
         }
-        val parsed = try {
-            AxmlDocument.parse(bytes)
+        val parsedPackage = try {
+            // Parse and package extraction share one boundary: a manifest that parses
+            // but lacks the package attribute fails here, not as a codec error.
+            AxmlDocument.parse(bytes).packageName
         } catch (e: CloneException) {
             throw validation(member, "rebuilt manifest does not re-parse: ${e.message}")
         }
-        if (parsed.packageName != clonePackage)
-            throw validation(member, "rebuilt package '${parsed.packageName}' is not the clone package")
+        if (parsedPackage != clonePackage)
+            throw validation(member, "rebuilt package '$parsedPackage' is not the clone package")
     }
 
     private fun validation(member: String, detail: String) =
         CloneException(REBUILD_VALIDATION_FAILED, member, detail)
 
-    /** Post-signing re-read: resources.arsc %4, STORED .so %16384. */
-    private fun requireSignedAlignment(signed: File, member: String) {
-        RandomAccessFile(signed, "r").use { input ->
-            fun u16(): Int = input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
-            fun u32(): Long = u16().toLong() or (u16().toLong() shl 16)
-            var end = input.length() - 22
-            while (end >= maxOf(0L, input.length() - 65557L)) {
-                input.seek(end)
-                if (u32() == 0x06054b50L) break
-                end--
-            }
-            if (end < 0) throw validation(member, "signed output has no end of central directory")
-            input.seek(end + 10)
-            val count = u16()
-            input.seek(end + 16)
-            var central = u32()
-            repeat(count) {
-                input.seek(central)
-                if (u32() != 0x02014b50L) throw validation(member, "signed output central record corrupted")
-                input.seek(central + 10)
-                val method = u16()
-                input.seek(central + 28)
-                val nameLength = u16()
-                val extraLength = u16()
+    /**
+     * Post-signing re-read, fail-closed: EOCD must be found with a comment length
+     * that matches the file, and every parser failure is the typed validation
+     * failure, never a raw IO error. resources.arsc %4, STORED .so %16384.
+     */
+    internal fun requireSignedAlignment(signed: File, member: String) {
+        try {
+            RandomAccessFile(signed, "r").use { input ->
+                fun u16(): Int = input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
+                fun u32(): Long = u16().toLong() or (u16().toLong() shl 16)
+                var end = input.length() - EOCD_MIN_BYTES
+                while (end >= maxOf(0L, input.length() - EOCD_SCAN_WINDOW)) {
+                    input.seek(end)
+                    if (u32() == EOCD_SIGNATURE) break
+                    end--
+                }
+                if (end < 0) throw validation(member, "signed output has no end of central directory")
+                input.seek(end + 10)
+                val count = u16()
+                input.seek(end + 16)
+                var central = u32()
+                input.seek(end + 20)
                 val commentLength = u16()
-                input.seek(central + 42)
-                val local = u32()
-                val nameBytes = ByteArray(nameLength)
-                input.readFully(nameBytes)
-                central += 46 + nameLength + extraLength + commentLength
-                input.seek(local + 26)
-                val localNameLength = u16()
-                val localExtraLength = u16()
-                val offset = local + 30 + localNameLength + localExtraLength
-                val name = nameBytes.toString(Charsets.UTF_8)
-                if (name == ARSC_ENTRY && offset % 4 != 0L)
-                    throw validation(member, "resources.arsc data offset $offset is not 4-aligned")
-                if (name.endsWith(".so") && method == 0 && offset % 16384 != 0L)
-                    throw validation(member, "$name data offset $offset is not 16384-aligned")
+                if (end + EOCD_MIN_BYTES + commentLength != input.length())
+                    throw validation(member, "EOCD comment length $commentLength does not match file size ${input.length()}")
+                repeat(count) {
+                    input.seek(central)
+                    if (u32() != CENTRAL_SIGNATURE) throw validation(member, "signed output central record corrupted")
+                    input.seek(central + 10)
+                    val method = u16()
+                    input.seek(central + 28)
+                    val nameLength = u16()
+                    val extraLength = u16()
+                    val commentLengthEntry = u16()
+                    input.seek(central + 42)
+                    val local = u32()
+                    val nameBytes = ByteArray(nameLength)
+                    input.readFully(nameBytes)
+                    central += 46 + nameLength + extraLength + commentLengthEntry
+                    input.seek(local + 26)
+                    val localNameLength = u16()
+                    val localExtraLength = u16()
+                    val offset = local + 30 + localNameLength + localExtraLength
+                    val name = nameBytes.toString(Charsets.UTF_8)
+                    if (name == ARSC_ENTRY && offset % 4 != 0L)
+                        throw validation(member, "resources.arsc data offset $offset is not 4-aligned")
+                    if (name.endsWith(".so") && method == 0 && offset % 16384 != 0L)
+                        throw validation(member, "$name data offset $offset is not 16384-aligned")
+                }
             }
+        } catch (e: CloneException) {
+            throw e
+        } catch (e: IOException) {
+            throw validation(member, "signed output unreadable while checking alignment: ${e.message}")
         }
     }
 
@@ -166,7 +205,11 @@ class ClonePipeline(
             Files.copy(signed.toPath(), temp.toPath(), REPLACE_EXISTING)
             Files.move(temp.toPath(), final.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
         } catch (e: IOException) {
-            temp.delete()
+            try {
+                temp.delete()
+            } catch (ignored: Exception) {
+                // Cleanup failure must not mask the output error below.
+            }
             throw apksWriter.outputFailure(e, final.name)
         }
         return CloneArtifact.SingleApk(final)
@@ -190,7 +233,7 @@ class ClonePipeline(
         val meta = CloneMeta(
             base.packageName, base.versionCode, spec.clonePackage, key.keyId, System.currentTimeMillis(),
         )
-        val outer = File(outDir, artifactName(spec))
+        val outer = File(outDir, artifactName(spec, archive = true))
         apksWriter.write(members, meta, outer)
         return CloneArtifact.ApksArchive(outer, signed)
     }
@@ -198,16 +241,21 @@ class ClonePipeline(
     // ponytail: v1 names artifacts after labelLiteral or the original package, never a
     // resolved resources.arsc label (RULING 2); upgrade = resolve the original label for
     // keepOriginalLabel at this naming site.
-    private fun artifactName(spec: CloneSpec): String {
+    private fun artifactName(spec: CloneSpec, archive: Boolean): String {
         val requested = spec.labelLiteral ?: spec.originalPackage
         val safe = buildString {
             for (char in requested) append(if (char == '/' || char == '\\' || char.code < 32) '_' else char)
         }
-        return "${safe.ifEmpty { "app" }}.apk"
+        val extension = if (archive) ".apks" else ".apk"
+        return "${safe.ifEmpty { "app" }}$extension"
     }
 
     private companion object {
         const val MANIFEST_ENTRY = "AndroidManifest.xml"
         const val ARSC_ENTRY = "resources.arsc"
+        const val EOCD_MIN_BYTES = 22
+        const val EOCD_SCAN_WINDOW = 65557L
+        const val EOCD_SIGNATURE = 0x06054b50L
+        const val CENTRAL_SIGNATURE = 0x02014b50L
     }
 }

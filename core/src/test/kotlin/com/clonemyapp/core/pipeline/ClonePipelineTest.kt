@@ -11,6 +11,7 @@ import com.clonemyapp.core.container.CloneArtifact
 import com.clonemyapp.core.container.ContainerReader
 import com.clonemyapp.core.container.DeviceProfile
 import com.clonemyapp.core.container.MiniJson
+import com.clonemyapp.core.container.apkmBytes
 import com.clonemyapp.core.container.expectClone
 import com.clonemyapp.core.container.signFixture
 import com.clonemyapp.core.container.signedGolden
@@ -25,7 +26,11 @@ import com.clonemyapp.core.zip.deflated
 import com.clonemyapp.core.zip.noisy
 import com.clonemyapp.core.zip.stored
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -109,6 +114,7 @@ class ClonePipelineTest {
     private fun richManifest(
         packageName: String,
         minSdk: Int? = null,
+        targetSdkOnly: Boolean = false,
         split: String? = null,
         label: String? = null,
         authority: String? = null,
@@ -117,7 +123,7 @@ class ClonePipelineTest {
         val pool = mutableListOf(
             "manifest", "package", packageName,
             "http://schemas.android.com/apk/res/android", "android",
-            "uses-sdk", "minSdkVersion", "versionCode", "split",
+            "uses-sdk", "minSdkVersion", "targetSdkVersion", "versionCode", "split",
             "application", "label", "provider", "authorities", "name", "activity",
         )
         for (value in listOf(split, label, authority, activity)) {
@@ -148,9 +154,35 @@ class ClonePipelineTest {
         val content = poolBytes(pool) +
             node(0x100, le(idx("android"), uri)) +
             start(idx("manifest"), manifestAttrs) +
-            (if (minSdk == null) ByteArray(0)
-             else start(idx("uses-sdk"), listOf(intAttr(uri, "minSdkVersion", minSdk))) + end(idx("uses-sdk"))) +
+            (when {
+                minSdk != null -> start(idx("uses-sdk"), listOf(intAttr(uri, "minSdkVersion", minSdk))) + end(idx("uses-sdk"))
+                targetSdkOnly -> start(idx("uses-sdk"), listOf(intAttr(uri, "targetSdkVersion", 34))) + end(idx("uses-sdk"))
+                else -> ByteArray(0)
+            }) +
             start(idx("application"), appAttrs) + provider + activityNode + end(idx("application")) +
+            end(idx("manifest")) +
+            node(0x101, le(idx("android"), uri))
+        return chunk(3, 8, content)
+    }
+
+    /**
+     * Valid binary XML whose manifest element carries no package attribute: parse
+     * succeeds, only the packageName getter rejects (fix-2 boundary case).
+     */
+    private fun packagelessManifest(): ByteArray {
+        val pool = listOf(
+            "manifest", "http://schemas.android.com/apk/res/android", "android", "versionCode",
+        )
+        fun idx(s: String): Int = pool.indexOf(s)
+        fun node(type: Int, body: ByteArray) = chunk(type, 16, le(1, -1) + body)
+        fun start(name: Int, attrs: List<ByteArray>) =
+            node(0x102, le(-1, name) + le(20 or (20 shl 16), attrs.size, 0) + attrs.fold(byteArrayOf()) { acc, b -> acc + b })
+        fun end(name: Int) = node(0x103, le(-1, name))
+        fun intAttr(ns: Int, name: String, value: Int) = le(ns, idx(name), -1, 8 or (0x10 shl 24), value)
+        val uri = idx("http://schemas.android.com/apk/res/android")
+        val content = poolBytes(pool) +
+            node(0x100, le(idx("android"), uri)) +
+            start(idx("manifest"), listOf(intAttr(uri, "versionCode", 1))) +
             end(idx("manifest")) +
             node(0x101, le(idx("android"), uri))
         return chunk(3, 8, content)
@@ -213,7 +245,7 @@ class ClonePipelineTest {
         val spec = CloneSpec("com.example", "com.clone.app", labelLiteral = null, keepOriginalLabel = true)
         val artifact = pipeline().run(source, spec, temp.newFolder("work-split"), outDir, device)
         val archive = artifact as CloneArtifact.ApksArchive
-        assertEquals(File(outDir, "com.example.apk"), archive.file)
+        assertEquals(File(outDir, "com.example.apks"), archive.file)
         assertEquals(3, archive.members.size)
         for (member in archive.members) {
             assertTrue("member ${member.name} must verify", signer.verify(member).schemes.contains(2))
@@ -338,4 +370,145 @@ class ClonePipelineTest {
         assertEquals("a_b_c.apk", run("a/b\\c", "separators").file.name)
         assertEquals("app.apk", run("", "empty").file.name)
     }
+
+    // ---------------------------------------------------------------- Fix round 1
+
+    @Test
+    fun `rebuilt manifest without a package attribute fails validation before keys load`() {
+        val outDir = temp.newFolder("out-packageless")
+        val work = temp.newFolder("work-packageless")
+        val packageless = object : ApkRebuilder() {
+            override fun rebuild(input: File, output: File, replacementManifest: ByteArray?) {
+                buildApk(output, listOf(deflated("AndroidManifest.xml", packagelessManifest())))
+            }
+        }
+        val source = goldenSource()
+        val failure = expectClone(ErrorCode.REBUILD_VALIDATION_FAILED) {
+            ClonePipeline(rebuilder = packageless, keyStore = { error("keys minted after structural failure") })
+                .run(ApkSource.FileSource(source), goldenSpec, work, outDir, device)
+        }
+        assertEquals(source.name, failure.member)
+        assertEquals(0, outDir.listFiles()?.size)
+    }
+
+    @Test
+    fun `mid pipeline failure cleans reader extractions inside the run scratch`() {
+        apkmBytes(temp.root)
+        val container = File(temp.root, "gen.apkm")
+        val outDir = temp.newFolder("out-cleanup")
+        val work = temp.newFolder("work-cleanup")
+        val garbage = object : ApkRebuilder() {
+            override fun rebuild(input: File, output: File, replacementManifest: ByteArray?) {
+                buildApk(output, listOf(deflated("AndroidManifest.xml", "not an axml document".toByteArray())))
+            }
+        }
+        val spec = CloneSpec("com.clonemyapp.fixture", "com.clonemyapp.fixture.clone", null, false)
+        val failure = expectClone(ErrorCode.REBUILD_VALIDATION_FAILED) {
+            pipeline(garbage).run(ApkSource.FileSource(container), spec, work, outDir, device)
+        }
+        assertTrue("typed error keeps member attribution", failure.member != null)
+        assertEquals("workDir holds nothing after cleanup", 0, work.listFiles()?.size)
+        assertEquals(0, outDir.listFiles()?.size)
+    }
+
+    @Test
+    fun `misaligned signed output fails the alignment re-read through the pipeline`() {
+        val outDir = temp.newFolder("out-misaligned")
+        val misaligning = object : ApkRebuilder() {
+            override fun rebuild(input: File, output: File, replacementManifest: ByteArray?) {
+                ZipOutputStream(FileOutputStream(output)).use { out ->
+                    // arsc first, local header at 0, one extra byte -> data offset 45, %4 != 0.
+                    val arsc = ZipEntry("resources.arsc").apply {
+                        method = ZipEntry.STORED
+                        size = 8L
+                        crc = CRC32().apply { update(ByteArray(8)) }.value
+                        extra = byteArrayOf(0)
+                    }
+                    out.putNextEntry(arsc); out.write(ByteArray(8)); out.closeEntry()
+                    out.putNextEntry(ZipEntry("AndroidManifest.xml")); out.write(replacementManifest); out.closeEntry()
+                }
+            }
+        }
+        val failure = expectClone(ErrorCode.REBUILD_VALIDATION_FAILED) {
+            pipeline(misaligning).run(
+                ApkSource.FileSource(goldenSource()), goldenSpec, temp.newFolder("work-misaligned"), outDir, device,
+            )
+        }
+        assertTrue(failure.detail?.contains("4-aligned") == true)
+    }
+
+    @Test
+    fun `alignment re-read rejects a crafted misaligned archive`() {
+        val crafted = File(temp.root, "misaligned.apk")
+        ZipOutputStream(FileOutputStream(crafted)).use { out ->
+            val arsc = ZipEntry("resources.arsc").apply {
+                method = ZipEntry.STORED
+                size = 8L
+                crc = CRC32().apply { update(ByteArray(8)) }.value
+                extra = byteArrayOf(0)
+            }
+            out.putNextEntry(arsc); out.write(ByteArray(8)); out.closeEntry()
+        }
+        val failure = assertValidation { pipeline().requireSignedAlignment(crafted, "base.apk") }
+        assertTrue(failure.detail?.contains("4-aligned") == true)
+    }
+
+    @Test
+    fun `alignment re-read rejects a missing end of central directory`() {
+        val crafted = File(temp.root, "no-eocd.apk")
+        ZipOutputStream(FileOutputStream(crafted)).use { out ->
+            out.putNextEntry(ZipEntry("a")); out.write(ByteArray(4)); out.closeEntry()
+        }
+        val bytes = crafted.readBytes()
+        crafted.writeBytes(bytes.copyOfRange(0, bytes.size - 21))
+        val failure = assertValidation { pipeline().requireSignedAlignment(crafted, "base.apk") }
+        assertTrue(failure.detail?.contains("end of central directory") == true)
+    }
+
+    @Test
+    fun `alignment re-read rejects an EOCD comment length that does not match the file`() {
+        val crafted = File(temp.root, "bad-comment.apk")
+        ZipOutputStream(FileOutputStream(crafted)).use { out ->
+            out.putNextEntry(ZipEntry("a")); out.write(ByteArray(4)); out.closeEntry()
+        }
+        val bytes = crafted.readBytes()
+        bytes[bytes.size - 2] = 5.toByte() // declared comment length with no comment bytes present
+        crafted.writeBytes(bytes)
+        val failure = assertValidation { pipeline().requireSignedAlignment(crafted, "base.apk") }
+        assertTrue(failure.detail?.contains("comment") == true)
+    }
+
+    @Test
+    fun `alignment re-read survives a central directory offset pointing past the file`() {
+        val crafted = File(temp.root, "past-eof.apk")
+        ZipOutputStream(FileOutputStream(crafted)).use { out ->
+            out.putNextEntry(ZipEntry("a")); out.write(ByteArray(4)); out.closeEntry()
+        }
+        val bytes = crafted.readBytes()
+        val eocd = bytes.size - 22
+        for (shift in 0 until 4) bytes[eocd + 16 + shift] = 0xFF.toByte() // cd offset -> 0xFFFFFFFF
+        crafted.writeBytes(bytes)
+        val failure = assertValidation { pipeline().requireSignedAlignment(crafted, "base.apk") }
+        assertTrue(failure.member == "base.apk")
+    }
+
+    @Test
+    fun `uses-sdk without numeric minSdkVersion forces v1 set wide`() {
+        val src = temp.newFolder("src-strmin")
+        val source = splitSet(
+            src, 26,
+            "config.en.apk" to richManifest("com.example", targetSdkOnly = true, split = "config.en"),
+        )
+        val artifact = pipeline().run(
+            source, CloneSpec("com.example", "com.clone.app", null, false),
+            temp.newFolder("work-strmin"), temp.newFolder("out-strmin"), device,
+        ) as CloneArtifact.ApksArchive
+        for (member in artifact.members) {
+            ZipFile(member).use { zip -> assertNotNull(zip.getEntry("META-INF/MANIFEST.MF")) }
+            assertTrue(signer.verify(member).schemes.contains(1))
+        }
+    }
+
+    /** Runs a pipeline check that must throw the typed validation failure. */
+    private fun assertValidation(block: () -> Unit) = expectClone(ErrorCode.REBUILD_VALIDATION_FAILED, block = block)
 }
