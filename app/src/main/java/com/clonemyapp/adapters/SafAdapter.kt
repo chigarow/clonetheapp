@@ -27,8 +27,14 @@ interface SafAdapter {
     /** Launches the system pick (fix round 3, A3: launch only, no callbacks). */
     fun openApk()
 
-    /** Heavy delivery for the launcher result (staging + mining); runs wherever the shell schedules it. */
-    fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit)
+    /**
+     * Heavy delivery for the launcher result (staging + mining); runs wherever
+     * the shell schedules it. [generation] is the VM's pick stamp (round 5,
+     * critical): the staged file name embeds it (pick-<generation>-<name>), so
+     * two picks with the same display name can never share one path and a
+     * stale worker can never overwrite a newer delivery's bytes.
+     */
+    fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit)
 }
 
 /** Outcome of one pick delivery: the mined summary and the file the pipeline consumes. */
@@ -64,7 +70,7 @@ class SafSourceAdapter(
     }
 
     /** Heavy delivery (staging + mining) for the launcher result; callbacks fire on completion. */
-    override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
+    override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
         val picked = uri as? Uri
         if (picked == null) {
             onError(CloneException(INPUT_UNREADABLE, member = "pick", detail = "no document"))
@@ -73,7 +79,10 @@ class SafSourceAdapter(
         val resolver = activity.contentResolver
         val name = queryDisplayName(picked) ?: "picked.apk"
         picksDir.mkdirs()
-        val staged = File(picksDir, name)
+        // Round 5 (critical): per-pick path — the pick generation disambiguates
+        // same-name picks; the display name stays for traceability. '/' is the
+        // only path-relevant character a provider-supplied name can carry.
+        val staged = File(picksDir, "pick-$generation-${name.replace('/', '_')}")
         try {
             // B4: a null stream (or a throw) is a typed failure, never `!!`.
             val input = resolver.openInputStream(picked)

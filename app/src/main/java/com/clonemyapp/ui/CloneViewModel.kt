@@ -94,9 +94,15 @@ class CloneViewModel(
         scope.launch(ioDispatcher) {
             saf.onPicked(
                 uri,
+                gen,
                 onPicked = { delivery ->
                     scope.launch {
-                        if (pickGeneration != gen) return@launch // superseded by a newer pick
+                        if (pickGeneration != gen) {
+                            // Round 5 (critical): a superseded delivery's staged
+                            // bytes are junk — best-effort delete on reject.
+                            delivery.stagedFile.delete()
+                            return@launch
+                        }
                         onFilePicked?.invoke(delivery.stagedFile) // A4: staged bind FIRST
                         dispatch(CloneEvent.FilePicked(delivery.summary, installedPackages()))
                     }

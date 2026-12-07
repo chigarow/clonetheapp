@@ -124,7 +124,7 @@ class OutputStoreErrorMappingTest {
                 saf = object : SafAdapter {
                     override fun openApk() = Unit
 
-                    override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+                    override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
                         onPicked(PickDelivery(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"), File("/fake/photos.apk")))
                 },
                 installedApps = object : InstalledAppsAdapter {
@@ -176,7 +176,7 @@ private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
     saf = object : SafAdapter {
         override fun openApk() = Unit
 
-        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+        override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
             onPicked(PickDelivery(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"), File("/fake/photos.apk")))
     },
     installedApps = object : InstalledAppsAdapter {
