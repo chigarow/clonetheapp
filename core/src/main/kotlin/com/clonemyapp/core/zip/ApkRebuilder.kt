@@ -39,11 +39,11 @@ private val SIGNATURE_EXTENSIONS = listOf(".SF", ".RSA", ".DSA", ".EC")
  * files and v2/v3 signing blocks absent from output; [RebuildLimits] enforced on bytes
  * actually streamed; final output kept under the ZIP32 ceiling. Output is always ZIP32.
  */
-class ApkRebuilder(
+open class ApkRebuilder(
     private val limits: RebuildLimits = RebuildLimits(),
     private val maxOutputOffset: Long = ZIP32_OUTPUT_CEILING,
 ) {
-    fun rebuild(input: File, output: File, replacementManifest: ByteArray? = null) {
+    open fun rebuild(input: File, output: File, replacementManifest: ByteArray? = null) {
         try {
             copyEntries(input, output)
             replaceManifestAndRealign(output, replacementManifest)

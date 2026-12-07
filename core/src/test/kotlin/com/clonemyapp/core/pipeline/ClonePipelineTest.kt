@@ -1,0 +1,341 @@
+package com.clonemyapp.core.pipeline
+
+import com.clonemyapp.core.axml.AxmlDocument
+import com.clonemyapp.core.axml.ManifestPatcher
+import com.clonemyapp.core.axml.RewritePlanBuilder
+import com.clonemyapp.core.axml.chunk
+import com.clonemyapp.core.axml.le
+import com.clonemyapp.core.axml.poolBytes
+import com.clonemyapp.core.container.ApkSource
+import com.clonemyapp.core.container.CloneArtifact
+import com.clonemyapp.core.container.ContainerReader
+import com.clonemyapp.core.container.DeviceProfile
+import com.clonemyapp.core.container.MiniJson
+import com.clonemyapp.core.container.expectClone
+import com.clonemyapp.core.container.signFixture
+import com.clonemyapp.core.container.signedGolden
+import com.clonemyapp.core.error.ErrorCode
+import com.clonemyapp.core.keys.CloneKeyStore
+import com.clonemyapp.core.output.ApksWriter
+import com.clonemyapp.core.records
+import com.clonemyapp.core.sign.ApkSignerService
+import com.clonemyapp.core.zip.ApkRebuilder
+import com.clonemyapp.core.zip.buildApk
+import com.clonemyapp.core.zip.deflated
+import com.clonemyapp.core.zip.noisy
+import com.clonemyapp.core.zip.stored
+import java.io.File
+import java.util.zip.ZipFile
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class ClonePipelineTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val device = DeviceProfile(abis = listOf("arm64-v8a"), sdk = 34, density = 480)
+    private val signer = ApkSignerService()
+
+    private fun keysDir() = File(temp.root, "keys")
+
+    private fun pipeline(rebuilder: ApkRebuilder = ApkRebuilder()) = ClonePipeline(
+        reader = ContainerReader(),
+        planBuilder = RewritePlanBuilder(),
+        patcher = ManifestPatcher,
+        rebuilder = rebuilder,
+        signer = signer,
+        keyStore = { CloneKeyStore.loadOrCreate(keysDir()) },
+        apksWriter = ApksWriter(),
+    )
+
+    private val goldenSpec = CloneSpec(
+        originalPackage = "com.clonemyapp.golden",
+        clonePackage = "com.clonemyapp.golden.clone",
+        labelLiteral = "Golden Clone",
+        keepOriginalLabel = false,
+    )
+
+    private fun goldenSource() = signedGolden(File(temp.root, "golden-source.apk"))
+
+    private fun manifestOf(file: File): AxmlDocument =
+        ZipFile(file).use { zip ->
+            AxmlDocument.parse(zip.getInputStream(zip.getEntry("AndroidManifest.xml")).readBytes())
+        }
+
+    /** Literal string value of one attribute on the first element with that name. */
+    private fun attr(doc: AxmlDocument, element: String, name: String): String? {
+        val pool = doc.stringPool
+        val e = doc.elements.firstOrNull { pool[it.name] == element } ?: return null
+        val a = e.attributes.firstOrNull { pool[it.name] == name } ?: return null
+        return when {
+            a.value.type == 3 -> pool[a.value.data]
+            a.rawValue != -1 -> pool[a.rawValue]
+            else -> null
+        }
+    }
+
+    private fun assertAligned(file: File) {
+        val found = records(file)
+        found.firstOrNull { it.name == "resources.arsc" }?.let {
+            assertEquals("resources.arsc aligned to 4", 0, it.offset % 4)
+        }
+        for (record in found) {
+            if (record.name.endsWith(".so") && record.method == 0)
+                assertEquals("${record.name} aligned to 16384", 0, record.offset % 16384)
+        }
+    }
+
+    /** Signed synthetic member with a stored resources.arsc and an optional stored native library. */
+    private fun memberApk(file: File, manifest: ByteArray, native: Boolean = false): File {
+        val unsigned = File(file.parentFile, file.name + ".unsigned")
+        buildApk(unsigned, buildList {
+            add(deflated("AndroidManifest.xml", manifest))
+            add(stored("resources.arsc", ByteArray(64) { (it * 3).toByte() }))
+            if (native) add(stored("lib/arm64-v8a/libnative.so", noisy(4096)))
+        })
+        signFixture(unsigned, file)
+        unsigned.delete()
+        return file
+    }
+
+    /**
+     * Hand-built binary manifest covering what the pipeline rewrites: package, split,
+     * uses-sdk, application label, provider authorities and component names.
+     */
+    private fun richManifest(
+        packageName: String,
+        minSdk: Int? = null,
+        split: String? = null,
+        label: String? = null,
+        authority: String? = null,
+        activity: String? = null,
+    ): ByteArray {
+        val pool = mutableListOf(
+            "manifest", "package", packageName,
+            "http://schemas.android.com/apk/res/android", "android",
+            "uses-sdk", "minSdkVersion", "versionCode", "split",
+            "application", "label", "provider", "authorities", "name", "activity",
+        )
+        for (value in listOf(split, label, authority, activity)) {
+            if (value != null && value !in pool) pool.add(value)
+        }
+        fun idx(s: String): Int = pool.indexOf(s).also { check(it >= 0) { "pool missing $s" } }
+        fun node(type: Int, body: ByteArray) = chunk(type, 16, le(1, -1) + body)
+        fun start(name: Int, attrs: List<ByteArray>) =
+            node(0x102, le(-1, name) + le(20 or (20 shl 16), attrs.size, 0) + attrs.fold(byteArrayOf()) { acc, b -> acc + b })
+        fun end(name: Int) = node(0x103, le(-1, name))
+        fun strAttr(ns: Int, name: String, value: String): ByteArray {
+            val v = if (value in pool) idx(value) else pool.add(value).let { idx(value) }
+            return le(ns, idx(name), v, 8 or (3 shl 24), v)
+        }
+        fun intAttr(ns: Int, name: String, value: Int) = le(ns, idx(name), -1, 8 or (0x10 shl 24), value)
+        val uri = idx("http://schemas.android.com/apk/res/android")
+        val manifestAttrs = buildList {
+            add(strAttr(-1, "package", packageName))
+            add(intAttr(uri, "versionCode", 1))
+            if (split != null) add(strAttr(-1, "split", split))
+        }
+        val appAttrs = if (label == null) emptyList() else listOf(strAttr(uri, "label", label))
+        val provider = if (authority == null) ByteArray(0)
+        else start(idx("provider"), listOf(strAttr(uri, "name", ".DataProvider"), strAttr(uri, "authorities", authority))) +
+            end(idx("provider"))
+        val activityNode = if (activity == null) ByteArray(0)
+        else start(idx("activity"), listOf(strAttr(uri, "name", activity))) + end(idx("activity"))
+        val content = poolBytes(pool) +
+            node(0x100, le(idx("android"), uri)) +
+            start(idx("manifest"), manifestAttrs) +
+            (if (minSdk == null) ByteArray(0)
+             else start(idx("uses-sdk"), listOf(intAttr(uri, "minSdkVersion", minSdk))) + end(idx("uses-sdk"))) +
+            start(idx("application"), appAttrs) + provider + activityNode + end(idx("application")) +
+            end(idx("manifest")) +
+            node(0x101, le(idx("android"), uri))
+        return chunk(3, 8, content)
+    }
+
+    private fun splitSet(dir: File, minSdk: Int?, vararg extras: Pair<String, ByteArray>): ApkSource {
+        val base = if (minSdk == null) richManifest("com.example") else richManifest("com.example", minSdk = minSdk)
+        memberApk(File(dir, "base.apk"), base, native = true)
+        for ((name, manifest) in extras) memberApk(File(dir, name), manifest)
+        return ApkSource.DirectorySource(dir)
+    }
+
+    // ---------------------------------------------------------------- Group 1: plain
+
+    @Test
+    fun `plain golden clone publishes single apk with patched manifest`() {
+        val outDir = temp.newFolder("out-plain")
+        val artifact = pipeline().run(
+            ApkSource.FileSource(goldenSource()), goldenSpec, temp.newFolder("work-plain"), outDir, device,
+        )
+        val single = artifact as CloneArtifact.SingleApk
+        assertEquals(File(outDir, "Golden Clone.apk"), single.file)
+        val doc = manifestOf(single.file)
+        assertEquals("com.clonemyapp.golden.clone", doc.packageName)
+        assertEquals("Golden Clone", attr(doc, "application", "label"))
+        assertEquals("com.clonemyapp.golden.MainActivity", attr(doc, "activity", "name"))
+        assertEquals("com.clonemyapp.golden.clone.data", attr(doc, "provider", "authorities"))
+        assertTrue("output must verify", signer.verify(single.file).schemes.contains(2))
+        assertAligned(single.file)
+    }
+
+    @Test
+    fun `unparseable rebuilt manifest fails validation before signing`() {
+        val outDir = temp.newFolder("out-structural")
+        val work = temp.newFolder("work-structural")
+        val garbage = object : ApkRebuilder() {
+            override fun rebuild(input: File, output: File, replacementManifest: ByteArray?) {
+                buildApk(output, listOf(deflated("AndroidManifest.xml", "not an axml document".toByteArray())))
+            }
+        }
+        val failure = expectClone(ErrorCode.REBUILD_VALIDATION_FAILED) {
+            pipeline(garbage).run(ApkSource.FileSource(goldenSource()), goldenSpec, work, outDir, device)
+        }
+        assertTrue("failure must name the offending member", failure.member != null)
+        assertFalse("scratch must be cleaned on failure", File(work, "clone-pipeline").exists())
+        assertEquals("nothing may be published on failure", 0, outDir.listFiles()?.size)
+    }
+
+    // ---------------------------------------------------------------- Group 2: split
+
+    @Test
+    fun `split set archives three verifiable members with clone metadata`() {
+        val src = temp.newFolder("src-split")
+        val source = splitSet(
+            src, 26,
+            "config.en.apk" to richManifest("com.example", minSdk = 26, split = "config.en"),
+            "feature.apk" to richManifest("com.example", minSdk = 26, split = "feature"),
+        )
+        val outDir = temp.newFolder("out-split")
+        val spec = CloneSpec("com.example", "com.clone.app", labelLiteral = null, keepOriginalLabel = true)
+        val artifact = pipeline().run(source, spec, temp.newFolder("work-split"), outDir, device)
+        val archive = artifact as CloneArtifact.ApksArchive
+        assertEquals(File(outDir, "com.example.apk"), archive.file)
+        assertEquals(3, archive.members.size)
+        for (member in archive.members) {
+            assertTrue("member ${member.name} must verify", signer.verify(member).schemes.contains(2))
+        }
+        ZipFile(archive.file).use { zip ->
+            assertEquals(
+                listOf("base.apk", "split_config.en.apk", "split_feature.apk", "clone_meta.json"),
+                zip.entries().asSequence().toList().map { it.name },
+            )
+            val meta = MiniJson.parse(
+                zip.getInputStream(zip.getEntry("clone_meta.json")).bufferedReader().readText(),
+            ) as Map<*, *>
+            assertEquals("com.example", meta["originalPackage"])
+            assertEquals(1L, meta["originalVersionCode"])
+            assertEquals("com.clone.app", meta["clonePackage"])
+            assertEquals(CloneKeyStore.loadOrCreate(keysDir()).keyId, meta["keyId"])
+            assertTrue(meta["createdAtEpochMs"] as Long > 0)
+        }
+        assertAligned(archive.members[0])
+    }
+
+    // ---------------------------------------------------------------- Group 3: v1 policy
+
+    @Test
+    fun `legacy minSdk forces v1 signatures set wide with alignment intact`() {
+        val src = temp.newFolder("src-legacy")
+        val source = splitSet(
+            src, 21,
+            "config.en.apk" to richManifest("com.example", minSdk = 21, split = "config.en"),
+        )
+        val artifact = pipeline().run(
+            source, CloneSpec("com.example", "com.clone.app", null, false),
+            temp.newFolder("work-legacy"), temp.newFolder("out-legacy"), device,
+        ) as CloneArtifact.ApksArchive
+        assertEquals(2, artifact.members.size)
+        for (member in artifact.members) {
+            ZipFile(member).use { zip -> assertNotNull(zip.getEntry("META-INF/MANIFEST.MF")) }
+            assertTrue(signer.verify(member).schemes.contains(1))
+            assertAligned(member)
+        }
+    }
+
+    @Test
+    fun `modern minSdk set ships without v1 signatures`() {
+        val src = temp.newFolder("src-modern")
+        val source = splitSet(
+            src, 26,
+            "config.en.apk" to richManifest("com.example", minSdk = 26, split = "config.en"),
+        )
+        val artifact = pipeline().run(
+            source, CloneSpec("com.example", "com.clone.app", null, false),
+            temp.newFolder("work-modern"), temp.newFolder("out-modern"), device,
+        ) as CloneArtifact.ApksArchive
+        for (member in artifact.members) {
+            ZipFile(member).use { zip -> assertNull(zip.getEntry("META-INF/MANIFEST.MF")) }
+            val schemes = signer.verify(member).schemes
+            assertFalse(schemes.contains(1))
+            assertTrue(schemes.contains(2))
+        }
+    }
+
+    @Test
+    fun `member without uses-sdk forces v1 across the whole set`() {
+        val src = temp.newFolder("src-nousesdk")
+        val source = splitSet(
+            src, 26,
+            "config.en.apk" to richManifest("com.example", split = "config.en"), // no uses-sdk element
+        )
+        val artifact = pipeline().run(
+            source, CloneSpec("com.example", "com.clone.app", null, false),
+            temp.newFolder("work-nousesdk"), temp.newFolder("out-nousesdk"), device,
+        ) as CloneArtifact.ApksArchive
+        for (member in artifact.members) {
+            ZipFile(member).use { zip -> assertNotNull(zip.getEntry("META-INF/MANIFEST.MF")) }
+            assertTrue(signer.verify(member).schemes.contains(1))
+        }
+    }
+
+    // ---------------------------------------------------------------- Group 4: labels + maps
+
+    @Test
+    fun `keepOriginalLabel leaves the resource label untouched and names the file after the package`() {
+        val spec = goldenSpec.copy(labelLiteral = null, keepOriginalLabel = true)
+        val artifact = pipeline().run(
+            ApkSource.FileSource(goldenSource()), spec, temp.newFolder("work-keep"), temp.newFolder("out-keep"), device,
+        ) as CloneArtifact.SingleApk
+        assertEquals("com.clonemyapp.golden.apk", artifact.file.name)
+        assertEquals("Clône 🌍", attr(manifestOf(artifact.file), "application", "label"))
+    }
+
+    @Test
+    fun `label literal stays base only and maps stay total across members`() {
+        val src = temp.newFolder("src-label")
+        memberApk(
+            File(src, "base.apk"),
+            richManifest("com.example", minSdk = 26, label = "Base Label", authority = "com.example.data", activity = ".Main"),
+            native = true,
+        )
+        memberApk(File(src, "config.en.apk"), richManifest("com.example", minSdk = 26, split = "config.en", label = "Split Label"))
+        memberApk(File(src, "feature.apk"), richManifest("com.example", minSdk = 26, split = "feature", authority = "com.example.push"))
+        val source = ApkSource.DirectorySource(src)
+        val spec = CloneSpec("com.example", "com.clone.app", labelLiteral = "New Label", keepOriginalLabel = false)
+        val artifact = pipeline().run(
+            source, spec, temp.newFolder("work-label"), temp.newFolder("out-label"), device,
+        ) as CloneArtifact.ApksArchive
+        val base = manifestOf(artifact.members[0])
+        assertEquals("New Label", attr(base, "application", "label"))
+        assertEquals("com.clone.app.data", attr(base, "provider", "authorities"))
+        assertEquals("com.example.Main", attr(base, "activity", "name"))
+        assertEquals("Split Label", attr(manifestOf(artifact.members[1]), "application", "label"))
+        assertEquals("com.clone.app.push", attr(manifestOf(artifact.members[2]), "provider", "authorities"))
+    }
+
+    @Test
+    fun `artifact names are sanitized for the filesystem`() {
+        val run = { label: String?, out: String ->
+            pipeline().run(
+                ApkSource.FileSource(goldenSource()), goldenSpec.copy(labelLiteral = label),
+                temp.newFolder("work-name-$out"), temp.newFolder("out-name-$out"), device,
+            ) as CloneArtifact.SingleApk
+        }
+        assertEquals("a_b_c.apk", run("a/b\\c", "separators").file.name)
+        assertEquals("app.apk", run("", "empty").file.name)
+    }
+}
