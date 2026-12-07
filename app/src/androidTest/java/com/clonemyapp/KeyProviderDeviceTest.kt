@@ -22,8 +22,10 @@ class KeyProviderDeviceTest {
      * identity via keyId.
      */
     fun runKeyRoundTrip(instrumentation: Instrumentation, context: Context) {
-        val keysDir = File(context.filesDir, "device-keys")
-        val outDir = File(context.cacheDir, "device-keys-backup")
+        // Idempotent across runs: hermetic throwaway dirs (never the app's live
+        // keys dir), wiped at entry so every invocation starts clean.
+        val keysDir = File(context.filesDir, "device-keys").apply { deleteRecursively() }
+        val outDir = File(context.cacheDir, "device-keys-backup").apply { deleteRecursively(); mkdirs() }
         val backup = File(outDir, "clone-key-backup.bin")
 
         val original = CloneKeyStore.loadOrCreate(keysDir)

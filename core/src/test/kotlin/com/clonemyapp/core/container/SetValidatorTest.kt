@@ -22,6 +22,7 @@ class SetValidatorTest {
         minSdk: Int? = 26,
         signer: String? = "fixture-signer",
         requiredSplitTypes: List<String> = emptyList(),
+        splitTypes: List<String> = emptyList(),
     ) = MemberFacts(
         fileName = fileName,
         packageName = packageName,
@@ -36,6 +37,7 @@ class SetValidatorTest {
         revisionCode = null,
         requiredSplitTypes = requiredSplitTypes,
         signerCertSha256 = signer,
+        splitTypes = splitTypes,
     )
 
     private fun validate(vararg members: MemberFacts) = SetValidator.validate(members.toList(), device)
@@ -154,6 +156,27 @@ class SetValidatorTest {
             facts(requiredSplitTypes = listOf("config.en")),
             facts(fileName = "config.en.apk", splitName = "config.en"),
         )
+    }
+
+    @Test
+    fun requiredSplitTypeSatisfiedByMemberSplitTypes() {
+        // Modern targeted-splits set (real-world shape, Tailscale 1.106): base
+        // requires TYPES; config splits carry them via android:splitTypes.
+        validate(
+            facts(requiredSplitTypes = listOf("base__abi", "base__density")),
+            facts(fileName = "config.arm64_v8a.apk", splitName = "config.arm64_v8a", splitTypes = listOf("base__abi")),
+            facts(fileName = "config.xxhdpi.apk", splitName = "config.xxhdpi", splitTypes = listOf("base__density")),
+        )
+    }
+
+    @Test
+    fun requiredSplitTypeWithoutAnyCarrierIsTyped() {
+        expectClone(ErrorCode.MISSING_REQUIRED_SPLIT_TYPE, "base.apk") {
+            validate(
+                facts(requiredSplitTypes = listOf("base__abi")),
+                facts(fileName = "config.en.apk", splitName = "config.en", splitTypes = listOf("base__density")),
+            )
+        }
     }
 
     @Test

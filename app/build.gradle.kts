@@ -11,6 +11,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
+        testInstrumentationRunner = "com.clonemyapp.CloneInstrumentationRunner"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

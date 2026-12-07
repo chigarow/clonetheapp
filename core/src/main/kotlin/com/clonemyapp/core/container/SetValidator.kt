@@ -55,9 +55,13 @@ object SetValidator {
             throw CloneException(ErrorCode.INVALID_SPLIT_GRAPH, member = base.fileName)
         }
 
+        // A required split type is satisfied by a classic split NAME or by any
+        // member carrying the type via modern targeted-splits splitTypes
+        // (e.g. base requires "base__abi"; split_config.arm64_v8a declares it).
+        val availableTypes = splitNames + facts.flatMapTo(mutableSetOf()) { it.splitTypes }
         for (member in facts) {
             for (type in member.requiredSplitTypes) {
-                if (type !in splitNames) {
+                if (type !in availableTypes) {
                     throw CloneException(
                         ErrorCode.MISSING_REQUIRED_SPLIT_TYPE,
                         member = member.fileName,

@@ -37,7 +37,10 @@ class InstallAdapterDeviceTest {
     }
 
     private fun instrumentationMain(block: () -> Unit) {
-        // The adapter marshals outcomes to main; drive the call from main too.
+        // CloneInstrumentationRunner invokes run* on the instrumentation worker
+        // thread, never main: the adapter marshals outcomes to the main looper,
+        // so a main-thread invocation would deadlock here. The wait is bounded
+        // so a violated invocation contract fails instead of hanging forever.
         val latch = CountDownLatch(1)
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             try {
@@ -46,7 +49,7 @@ class InstallAdapterDeviceTest {
                 latch.countDown()
             }
         }
-        latch.await()
+        check("main-post completes within 60s", latch.await(60, TimeUnit.SECONDS))
     }
 
     /**
@@ -67,11 +70,9 @@ class InstallAdapterDeviceTest {
         check("awaiting user action keeps the session journal", journal.readText().contains(context.packageName))
 
         adapter.cancelActiveSession()
-        // cancelActive is async on the adapter worker; poll for the journal clear.
-        val cleared = (0 until 100).any { _ ->
-            Thread.sleep(50)
-            !journal.exists() || journal.readText() == "[]"
-        }
+        // cancelActive is direct (caller thread): the session is abandoned and
+        // the journal entry removed before cancelActiveSession returns.
+        val cleared = !journal.exists() || journal.readText() == "[]"
         check("cancel abandons the in-flight session", cleared)
 
         val second = installBlocking(adapter, listOf(self), context.packageName)

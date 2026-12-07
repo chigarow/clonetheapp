@@ -94,6 +94,9 @@ class MemberInspector(private val signer: ApkSignerService = ApkSignerService())
             requiredSplitTypes = stringAttr("manifest", "requiredSplitTypes")
                 ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
                 ?: emptyList(),
+            splitTypes = stringAttr("manifest", "splitTypes")
+                ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?: emptyList(),
             versionCode = versionCode,
             versionMajor = intAttr("manifest", "versionCodeMajor"),
             revisionCode = intAttr("manifest", "revisionCode"),

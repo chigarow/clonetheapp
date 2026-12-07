@@ -36,6 +36,23 @@ Prerequisites: JDK 21, Android SDK (platform 36, build-tools 36).
 ./gradlew :core:test             # JVM pipeline test suite
 ```
 
+Full verification (unit + oracle + APK): 
+
+```bash
+./gradlew :core:test :app:testDebugUnitTest :core:verifyClonesWithHostTools :app:assembleDebug
+```
+
+Device gate (rooted device over adb TLS, MI 5 / Android 15 used for delivery):
+
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell appops set com.clonemyapp REQUEST_INSTALL_PACKAGES allow
+adb shell am instrument -w com.clonemyapp.test/com.clonemyapp.CloneInstrumentationRunner
+```
+
+The instrumentation runner is owned (`CloneInstrumentationRunner` extends `android.app.Instrumentation`, no AndroidX test runner, no extra dependencies). It prints `PASS`/`FAIL` per device test: key round-trip, capture, install session protocol, typed failure mapping. SAI interop uses pinned SAI 4.5 (sha256 `632ce65cc6cde1fb5704375b18bccffd0bfa4d476385375ab8088bc21f5f8f11`, verified by `scripts/device-gate.sh` on every download).
+
 The debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it with `adb install -r` or any file manager, then grant **Install unknown apps** to clonemyapp in system settings.
 
 > [!NOTE]
@@ -43,6 +60,6 @@ The debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it w
 
 ## Status
 
-v1 under active development. Implemented: project scaffold, toolchain feasibility probes. See `docs/superpowers/plans/` for the full delivery plan.
+v1 delivered. Implemented: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, device gate + delivery evidence in `docs/notes/delivery-evidence.md`.
 
-Not in v1: OBB expansion files, encrypted APKM, `permission-tree` apps, split merging, Play distribution, light theme.
+Not in v1: OBB expansion files, encrypted APKM, `permission-tree` apps, split merging, Play distribution, light theme, reinstall-from-saved (capability ships unit-tested but is not a frozen v1 action).

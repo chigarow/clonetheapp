@@ -19,4 +19,6 @@ data class MemberFacts(
     val revisionCode: Int?,
     val requiredSplitTypes: List<String>,
     val signerCertSha256: String?,
+    /** Modern targeted-splits: types this member carries (android:splitTypes). */
+    val splitTypes: List<String> = emptyList(),
 )

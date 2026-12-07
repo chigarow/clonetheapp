@@ -53,13 +53,18 @@ import java.security.cert.X509Certificate
  */
 class MainActivity : Activity() {
 
-    private val realSaf = SafSourceAdapter(this)
-    private val realInstalled = PackageInstalledAppsAdapter(applicationContext)
-    private val realInstall = AndroidInstallAdapter(applicationContext)
-    private val output = AndroidOutputStore(this)
-    private val keys = AndroidKeyBackupManager(this)
-    private val installAdapter =
+    // FIX (T13 device gate): plain field initializers ran in the Activity
+    // constructor, BEFORE attachBaseContext, crashing on getCacheDir() /
+    // getSharedPreferences(); `by lazy` defers construction to first use in
+    // onCreate, when the base context is attached.
+    private val realSaf by lazy { SafSourceAdapter(this) }
+    private val realInstalled by lazy { PackageInstalledAppsAdapter(applicationContext) }
+    private val realInstall by lazy { AndroidInstallAdapter(applicationContext) }
+    private val output by lazy { AndroidOutputStore(this) }
+    private val keys by lazy { AndroidKeyBackupManager(this) }
+    private val installAdapter by lazy {
         PreflightInstallAdapter(InstallPreflight(), ::preflightProbe, realInstall, ::runOffMain) { runOnMain(it) }
+    }
 
     // The pipeline source decided by the shell: a staged SAF pick wins over the
     // chosen installed app, which is race-checked-captured at run time.
