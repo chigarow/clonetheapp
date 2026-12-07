@@ -256,4 +256,19 @@ class CloneStateMachineTest {
         machine.dispatch(CloneEvent.InstallRequested)
         assertEquals(CloneState.InstallPending(intentSender = null), machine.state)
     }
+
+    // --- Fix round 2: outcome-driven install completion only ---
+
+    @Test fun `install user action ready from null sender install pending before the outcome`() {
+        // Transient pre-outcome render: InstallPending(sender=null) exists between
+        // InstallRequested and the adapter outcome; the UI must not treat it as final.
+        pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 40))
+        machine.dispatch(CloneEvent.Succeeded(artifact))
+        machine.dispatch(CloneEvent.InstallRequested)
+        assertEquals(CloneState.InstallPending(intentSender = null), machine.state)
+        machine.dispatch(CloneEvent.InstallUserActionReady(null))
+        assertEquals(CloneState.InstallPending(intentSender = null), machine.state)
+        machine.dispatch(CloneEvent.InstallCompleted())
+        assertEquals(CloneState.Done(artifact, null), machine.state)
+    }
 }

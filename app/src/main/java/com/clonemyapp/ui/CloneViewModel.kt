@@ -43,8 +43,6 @@ class CloneViewModel(
     val canKeep: Boolean get() = machine.canKeep
     val canExport: Boolean get() = machine.canExport
     val artifact: CloneArtifact? get() = (state as? CloneState.Done)?.artifact
-    val pendingIntentSender: android.content.IntentSender?
-        get() = (state as? CloneState.InstallPending)?.intentSender
 
     fun listInstalled(): List<AppEntry> = installedApps.listInstalled()
 
@@ -83,7 +81,8 @@ class CloneViewModel(
         val spec = activeSpec ?: return
         val toInstall = artifact ?: return
         dispatch(CloneEvent.InstallRequested)
-        if (state !is CloneState.InstallPending) return
+        // Unconditional after dispatch: nothing may bail between InstallRequested
+        // and the adapter invocation, or a PendingUserAction outcome would be lost.
         installGeneration += 1
         val gen = installGeneration
         val members = when (toInstall) {

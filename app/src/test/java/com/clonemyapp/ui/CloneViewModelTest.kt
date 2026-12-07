@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -37,12 +38,22 @@ class CloneViewModelTest {
 
     private class FakeInstall : InstallAdapter {
         var outcome: InstallOutcome = InstallOutcome.Success
+        var holdOutcome = false
+        private var held: ((InstallOutcome) -> Unit)? = null
+
         override fun install(
             members: List<File>,
             clonePackage: String,
             intent: InstallIntent,
             onResult: (InstallOutcome) -> Unit,
-        ) = onResult(outcome)
+        ) {
+            if (holdOutcome) held = onResult else onResult(outcome)
+        }
+
+        fun release() {
+            held?.invoke(outcome)
+            held = null
+        }
     }
 
     private val fakeOutput = object : OutputStore {
@@ -73,7 +84,6 @@ class CloneViewModelTest {
     )
 
     // --- FIX 1: pending install user action path ---
-
     @Test fun `pending user action holds install pending then completes to done`() {
         val fakeInstall = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(intentSender = null) }
         val vm = vm(install = fakeInstall)
@@ -129,5 +139,36 @@ class CloneViewModelTest {
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         assertEquals("second submit must not start another run", 1, runs)
         gate.complete(Unit)
+    }
+
+    // --- Fix round 2: render never invents install events; completion is outcome-driven only ---
+
+    @Test fun `render of null sender install pending has nothing to launch and must not auto complete`() {
+        assertNull(
+            "null-sender render must not auto-complete InstallPending",
+            installLaunchAction(CloneState.InstallPending(intentSender = null), alreadyLaunched = false),
+        )
+    }
+
+    @Test fun `render does not relaunch the sender after launching`() {
+        assertNull(installLaunchAction(CloneState.InstallPending(intentSender = null), alreadyLaunched = true))
+    }
+
+    @Test fun `outcome arriving after the pre outcome render completes only via outcome events`() {
+        val fakeInstall = FakeInstall().apply {
+            holdOutcome = true
+            outcome = InstallOutcome.PendingUserAction(intentSender = null)
+        }
+        val vm = vm(install = fakeInstall)
+        vm.pickApkFile()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        val cloned = CloneArtifact.SingleApk(File("/fake/clones/com.foo2.apk"))
+        // Pre-outcome render state; nothing may complete it from the UI side.
+        assertEquals(CloneState.InstallPending(intentSender = null), vm.state)
+        fakeInstall.release() // adapter outcome arrives late (async), against InstallPending
+        assertEquals(CloneState.InstallPending(intentSender = null), vm.state)
+        vm.installActionCompleted() // launcher result
+        assertEquals(CloneState.Done(cloned, null), vm.state)
     }
 }

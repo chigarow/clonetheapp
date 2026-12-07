@@ -222,15 +222,11 @@ class MainActivity : Activity() {
             is CloneState.InstallPending -> {
                 title.setText(R.string.installing)
                 buttons.forEach { it.visibility = View.VISIBLE; it.isEnabled = false }
-                if (!launchedInstallAction) {
+                // Completion is outcome-driven only: render may LAUNCH the pending sender,
+                // never invent events. A null sender (pre-outcome) just keeps rendering.
+                installLaunchAction(vm.state, launchedInstallAction)?.let { sender ->
                     launchedInstallAction = true
-                    val sender = vm.pendingIntentSender
-                    if (sender != null) {
-                        startIntentSenderForResult(sender, installRequestCode, null, 0, 0, 0)
-                    } else {
-                        // Fake path: no system confirmation to launch; complete directly.
-                        vm.installActionCompleted()
-                    }
+                    startIntentSenderForResult(sender, installRequestCode, null, 0, 0, 0)
                 }
             }
             is CloneState.Done -> {
@@ -283,6 +279,15 @@ class MainActivity : Activity() {
         }
     }
 }
+
+/**
+ * The ONLY install launch path from render: returns the pending sender when a
+ * not-yet-launched InstallPending carries one, else null. Render never calls
+ * installActionCompleted(); completion comes only from adapter outcomes
+ * (onResult) and the launcher result.
+ */
+internal fun installLaunchAction(state: CloneState, alreadyLaunched: Boolean): android.content.IntentSender? =
+    if (state is CloneState.InstallPending && !alreadyLaunched) state.intentSender else null
 
 private fun CloneArtifact.outermostFile(): File = when (this) {
     is CloneArtifact.SingleApk -> file
