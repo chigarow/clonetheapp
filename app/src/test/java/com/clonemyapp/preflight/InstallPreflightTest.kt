@@ -190,6 +190,52 @@ class InstallPreflightTest {
         assertEquals(com.clonemyapp.adapters.InstallOutcome.Success, outcome)
     }
 
+    // --- FIX 4: preflight fail-closed ---
+
+    @Test
+    fun `null probe fails closed with a typed blocker`() {
+        val delegate = RecordingInstall()
+        val adapter = PreflightInstallAdapter(InstallPreflight(), { _, _ -> null }, delegate)
+        var outcome: com.clonemyapp.adapters.InstallOutcome? = null
+        adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.Update) { outcome = it }
+        assertEquals("an unreadable probe must not pass silently", 0, delegate.calls)
+        assertEquals(
+            com.clonemyapp.adapters.InstallOutcome.Failed(com.clonemyapp.core.error.ErrorCode.INPUT_UNREADABLE),
+            outcome,
+        )
+    }
+
+    // --- FIX 1: cancel during preflight never creates a session ---
+
+    @Test
+    fun `cancel during preflight never creates a session`() {
+        val delegate = RecordingInstall()
+        lateinit var adapter: PreflightInstallAdapter
+        val probe = PreflightProbe(facts(30), deviceApi = 33, freeBytes = 100,
+            installedSignerMatches = null, installedVersionCode = null, newVersionCode = 5, revisions = null)
+        adapter = PreflightInstallAdapter(InstallPreflight(), { _, _ ->
+            adapter.cancelActiveSession() // user cancels while the probe runs
+            probe
+        }, delegate)
+        var delivered = 0
+        adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.FreshInstall) { delivered += 1 }
+        assertEquals("the dead episode must not create a session", 0, delegate.calls)
+        assertEquals("a canceled episode delivers no outcome", 0, delivered)
+    }
+
+    @Test
+    fun `install after an idle cancel proceeds normally`() {
+        val delegate = RecordingInstall()
+        val probe = PreflightProbe(facts(30), deviceApi = 33, freeBytes = 100,
+            installedSignerMatches = null, installedVersionCode = null, newVersionCode = 5, revisions = null)
+        val adapter = PreflightInstallAdapter(InstallPreflight(), { _, _ -> probe }, delegate)
+        adapter.cancelActiveSession() // cancel while nothing is in flight
+        var outcome: com.clonemyapp.adapters.InstallOutcome? = null
+        adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.FreshInstall) { outcome = it }
+        assertEquals("a fresh episode after an idle cancel must install", 1, delegate.calls)
+        assertEquals(com.clonemyapp.adapters.InstallOutcome.Success, outcome)
+    }
+
     private class RecordingInstall : com.clonemyapp.adapters.InstallAdapter {
         var calls = 0
         override fun install(

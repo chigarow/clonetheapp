@@ -120,7 +120,9 @@ class CloneStateMachine {
             if (s is CloneState.Running || s is CloneState.FormConfirmed) CloneState.Done(e.artifact, null) else s
 
         is CloneEvent.Failure ->
-            if (s is CloneState.Running || s is CloneState.FormConfirmed || s is CloneState.InstallPending) {
+            // T11 states plus Done: storage/export failures surface from the
+            // result screen (Task 12 fix round 1) instead of being swallowed.
+            if (s is CloneState.Running || s is CloneState.FormConfirmed || s is CloneState.InstallPending || s is CloneState.Done) {
                 CloneState.Failed(e.code, e.member)
             } else {
                 s

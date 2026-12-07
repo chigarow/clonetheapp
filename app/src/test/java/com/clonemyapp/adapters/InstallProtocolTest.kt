@@ -10,6 +10,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -50,10 +52,109 @@ class InstallProtocolTest {
 
     private fun start(vararg members: File) {
         newCoordinator()
-        coordinator.start(members.toList(), "com.clone") { outcomes += it }
+        coordinator.start(coordinator.claim(), members.toList(), "com.clone") { outcomes += it }
     }
 
     private fun journalEntries() = journal.read()
+
+    // --- FIX 1: real cancel semantics (rewritten mechanism: direct cross-thread abandon) ---
+
+    @Test
+    fun `cancel during slow copy abandons without committing`() {
+        newCoordinator()
+        val a = member("base.apk", 1)
+        val b = member("split_x.apk", 2, 3)
+        provider.blockWriteOn = "split_x.apk"
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        provider.onFirstWrite = { entered.countDown() }
+        provider.writeGate = release
+        val claim = coordinator.claim()
+        val worker = Thread { coordinator.start(claim, listOf(a, b), "com.clone") { outcomes += it } }
+        worker.start()
+        assertTrue("slow copy must enter the first chunk", entered.await(5, TimeUnit.SECONDS))
+        coordinator.cancelActive() // direct abandon from another thread, not queued behind start
+        release.countDown()
+        worker.join(5000)
+        assertEquals(listOf(1), provider.abandoned)
+        assertEquals("cancel commits nothing", 0, provider.commitCount)
+        assertEquals("journal cleaned", emptyList<SessionJournal.Entry>(), journalEntries())
+        assertEquals("cancel delivers no terminal outcome", emptyList<InstallOutcome>(), outcomes)
+    }
+
+    @Test
+    fun `cancel just before commit abandons without committing`() {
+        newCoordinator()
+        val a = member("base.apk", 1)
+        val b = member("split_x.apk", 2)
+        provider.cancelOnOpenWrite = "split_x.apk" // last member: all writes done, commit pending
+        provider.cancelHook = { coordinator.cancelActive() }
+        coordinator.start(coordinator.claim(), listOf(a, b), "com.clone") { outcomes += it }
+        assertEquals(listOf(1), provider.abandoned)
+        assertEquals(0, provider.commitCount)
+        assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
+        assertEquals(emptyList<InstallOutcome>(), outcomes)
+    }
+
+    @Test
+    fun `cancel while queued skips session creation`() {
+        newCoordinator()
+        val claim = coordinator.claim()
+        coordinator.cancelActive() // lands before start runs (queued or preflight-phase)
+        coordinator.start(claim, listOf(member("base.apk", 1)), "com.clone") { outcomes += it }
+        assertEquals("a canceled episode must not create a session", 0, provider.createdCount)
+        assertEquals(emptyList<InstallOutcome>(), outcomes)
+        assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
+    }
+
+    // --- FIX 3: outcome-delivery completeness ---
+
+    @Test
+    fun `create io failure delivers typed outcome with no session`() {
+        newCoordinator()
+        provider.createFailure = IOException("create boom")
+        coordinator.start(coordinator.claim(), listOf(member("base.apk", 1)), "com.clone") { outcomes += it }
+        assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED), outcomes.single())
+        assertEquals("no session may be created", 0, provider.createdCount)
+        assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
+    }
+
+    @Test
+    fun `open write non io failure delivers typed outcome and abandons`() {
+        newCoordinator()
+        provider.failWriteOn = "split_x.apk"
+        provider.failWriteThrowable = IllegalStateException("session dead")
+        coordinator.start(
+            coordinator.claim(),
+            listOf(member("base.apk", 1), member("split_x.apk", 2)),
+            "com.clone",
+        ) { outcomes += it }
+        assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED), outcomes.single())
+        assertEquals(listOf(1), provider.abandoned)
+        assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
+    }
+
+    // --- FIX 2: session-id correlation ---
+
+    @Test
+    fun `stale session id is ignored`() {
+        start(member("base.apk", 1))
+        coordinator.onStatus(PackageInstaller.STATUS_SUCCESS, null, confirmSender = null, statusSessionId = 999)
+        assertEquals("a foreign session id must not complete this episode", emptyList<InstallOutcome>(), outcomes)
+        coordinator.onStatus(PackageInstaller.STATUS_SUCCESS, null, confirmSender = null, statusSessionId = 1)
+        assertEquals(InstallOutcome.Success, outcomes.single())
+    }
+
+    @Test
+    fun `late status after cancel is ignored`() {
+        start(member("base.apk", 1))
+        coordinator.onStatus(PackageInstaller.STATUS_PENDING_USER_ACTION, null, confirmSender = null, statusSessionId = 1)
+        assertEquals(InstallOutcome.PendingUserAction(null), outcomes.single())
+        coordinator.cancelActive()
+        coordinator.onStatus(PackageInstaller.STATUS_FAILURE_ABORTED, "user canceled", null, statusSessionId = 1)
+        assertEquals("an abandoned session's late status delivers nothing", 1, outcomes.size)
+        assertEquals("late status must not double-abandon", listOf(1), provider.abandoned)
+    }
 
     // --- pinned write protocol ---
 
@@ -81,18 +182,18 @@ class InstallProtocolTest {
     @Test
     fun `pending user action preserves the session and journal`() {
         start(member("base.apk", 1))
-        coordinator.onStatus(PackageInstaller.STATUS_PENDING_USER_ACTION, null, confirmSender = null)
+        coordinator.onStatus(PackageInstaller.STATUS_PENDING_USER_ACTION, null, confirmSender = null, statusSessionId = 1)
         assertEquals(InstallOutcome.PendingUserAction(null), outcomes.single())
         assertEquals("awaiting user action keeps the session alive", emptyList<Int>(), provider.abandoned)
         assertEquals(1, journalEntries().single().sessionId)
-        coordinator.onStatus(PackageInstaller.STATUS_PENDING_USER_ACTION, null, confirmSender = null)
+        coordinator.onStatus(PackageInstaller.STATUS_PENDING_USER_ACTION, null, confirmSender = null, statusSessionId = 1)
         assertEquals("user action status is delivered once per session", 1, outcomes.size)
     }
 
     @Test
     fun `success completes and clears the journal`() {
         start(member("base.apk", 1))
-        coordinator.onStatus(PackageInstaller.STATUS_SUCCESS, null, confirmSender = null)
+        coordinator.onStatus(PackageInstaller.STATUS_SUCCESS, null, confirmSender = null, statusSessionId = 1)
         assertEquals(InstallOutcome.Success, outcomes.single())
         assertEquals(emptyList<Int>(), provider.abandoned)
         assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
@@ -101,7 +202,7 @@ class InstallProtocolTest {
     @Test
     fun `policy rejection status maps to INSTALL_POLICY_BLOCKED`() {
         start(member("base.apk", 1))
-        coordinator.onStatus(PackageInstaller.STATUS_FAILURE_BLOCKED, "INSTALL_FAILED_POLICY_BLOCKED_BY_ADMIN", null)
+        coordinator.onStatus(PackageInstaller.STATUS_FAILURE_BLOCKED, "INSTALL_FAILED_POLICY_BLOCKED_BY_ADMIN", null, statusSessionId = 1)
         assertEquals(InstallOutcome.Failed(INSTALL_POLICY_BLOCKED), outcomes.single())
         assertEquals(listOf(1), provider.abandoned)
         assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
@@ -110,14 +211,14 @@ class InstallProtocolTest {
     @Test
     fun `policy rejection message on generic failure maps to INSTALL_POLICY_BLOCKED`() {
         start(member("base.apk", 1))
-        coordinator.onStatus(PackageInstaller.STATUS_FAILURE, "INSTALL_FAILED_POLICY_DISALLOWED_INSTALL", null)
+        coordinator.onStatus(PackageInstaller.STATUS_FAILURE, "INSTALL_FAILED_POLICY_DISALLOWED_INSTALL", null, statusSessionId = 1)
         assertEquals(InstallOutcome.Failed(INSTALL_POLICY_BLOCKED), outcomes.single())
     }
 
     @Test
     fun `aborted status maps to INSTALL_SESSION_FAILED`() {
         start(member("base.apk", 1))
-        coordinator.onStatus(PackageInstaller.STATUS_FAILURE_ABORTED, "User cancelled", null)
+        coordinator.onStatus(PackageInstaller.STATUS_FAILURE_ABORTED, "User cancelled", null, statusSessionId = 1)
         assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED), outcomes.single())
         assertEquals(listOf(1), provider.abandoned)
     }
@@ -125,7 +226,7 @@ class InstallProtocolTest {
     @Test
     fun `storage status maps to INSUFFICIENT_STORAGE`() {
         start(member("base.apk", 1))
-        coordinator.onStatus(PackageInstaller.STATUS_FAILURE_STORAGE, null, null)
+        coordinator.onStatus(PackageInstaller.STATUS_FAILURE_STORAGE, null, null, statusSessionId = 1)
         assertEquals(InstallOutcome.Failed(INSUFFICIENT_STORAGE), outcomes.single())
     }
 
@@ -138,26 +239,6 @@ class InstallProtocolTest {
         assertEquals(INSTALL_SESSION_FAILED, installFailureCode(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE, null))
     }
 
-    // --- cancel mid-stream ---
-
-    @Test
-    fun `cancel mid stream abandons the session and never commits`() {
-        newCoordinator()
-        val a = member("base.apk", 1)
-        val b = member("split_x.apk", 2)
-        var opsAtCancel: List<String> = emptyList()
-        provider.cancelOnOpenWrite = "split_x.apk"
-        provider.cancelHook = {
-            opsAtCancel = (provider.sessions[1] as? FakeSession)?.ops?.toList() ?: opsAtCancel
-            coordinator.cancelActive()
-        }
-        coordinator.start(listOf(a, b), "com.clone") { outcomes += it }
-        assertEquals(listOf(1), provider.abandoned)
-        assertTrue("cancel commits nothing", "commit" !in opsAtCancel)
-        assertEquals("cancel delivers no terminal outcome", emptyList<InstallOutcome>(), outcomes)
-        assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
-    }
-
     // --- stream failure ---
 
     @Test
@@ -166,7 +247,7 @@ class InstallProtocolTest {
         val a = member("base.apk", 1)
         val b = member("split_x.apk", 2)
         provider.failWriteOn = "split_x.apk"
-        coordinator.start(listOf(a, b), "com.clone") { outcomes += it }
+        coordinator.start(coordinator.claim(), listOf(a, b), "com.clone") { outcomes += it }
         assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED), outcomes.single())
         assertEquals(listOf(1), provider.abandoned)
         assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
@@ -181,8 +262,8 @@ class InstallProtocolTest {
         journal.upsert(SessionJournal.Entry(5, "com.pending", SessionJournal.State.ACTIVE, now))
         journal.upsert(SessionJournal.Entry(7, "com.stale", SessionJournal.State.ACTIVE, now))
         journal.upsert(SessionJournal.Entry(9, "com.failed", SessionJournal.State.FAILED, now))
-        provider.sessions[5] = FakeSession(5) // still alive on the installer
-        provider.sessions[9] = FakeSession(9) // failed leftover still alive
+        provider.sessions[5] = FakeSession(5, provider) // still alive on the installer
+        provider.sessions[9] = FakeSession(9, provider) // failed leftover still alive
         coordinator.reconcile()
         assertEquals("session awaiting user action is PRESERVED", listOf(5), journalEntries().map { it.sessionId })
         assertEquals("failed leftover is abandoned", listOf(9), provider.abandoned)
@@ -209,24 +290,38 @@ class InstallProtocolTest {
 }
 
 /** Fake session sink recording the pinned operation order and written bytes. */
-class FakeSession(val id: Int) : InstallSessionHandle {
+class FakeSession(val id: Int, val provider: FakeSessions) : InstallSessionHandle {
     val ops = mutableListOf<String>()
     val written = mutableMapOf<String, ByteArray>()
     var commitSender: IntentSender? = null
     var failWriteOn: String? = null
+    var failWriteThrowable: Throwable = IOException("disk full")
     var cancelOn: String? = null
     var onCancel: (() -> Unit)? = null
+    var blockWriteOn: String? = null
+    var writeGate: CountDownLatch? = null
+    var onFirstWrite: (() -> Unit)? = null
     private var lastName: String? = null
 
     override fun openWrite(name: String, lengthBytes: Long): OutputStream {
         ops += "openWrite:$name"
         lastName = name
-        if (name == failWriteOn) throw IOException("disk full")
+        if (name == failWriteOn) throw failWriteThrowable
         if (name == cancelOn) onCancel?.invoke()
+        val blocking = name == blockWriteOn
         return object : OutputStream() {
             val buffer = ByteArrayOutputStream()
+            var firstWriteFired = false
             override fun write(b: Int) = buffer.write(b)
-            override fun write(b: ByteArray, off: Int, len: Int) { buffer.write(b, off, len); ops += "write:$name" }
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (blocking && !firstWriteFired) {
+                    firstWriteFired = true
+                    onFirstWrite?.invoke()
+                    writeGate?.await()
+                }
+                buffer.write(b, off, len)
+                ops += "write:$name"
+            }
             override fun close() { ops += "close:$name"; written[name] = buffer.toByteArray() }
         }
     }
@@ -237,6 +332,7 @@ class FakeSession(val id: Int) : InstallSessionHandle {
 
     override fun commit(intentSender: IntentSender?) {
         ops += "commit"
+        provider.commitCount += 1
         commitSender = intentSender
     }
 
@@ -249,16 +345,29 @@ class FakeSessions : InstallSessionProvider {
     val abandoned = mutableListOf<Int>()
     var cancelOnOpenWrite: String? = null
     var failWriteOn: String? = null
+    var failWriteThrowable: Throwable = IOException("disk full")
     var cancelHook: (() -> Unit)? = null
+    var blockWriteOn: String? = null
+    var writeGate: CountDownLatch? = null
+    var onFirstWrite: (() -> Unit)? = null
+    var createFailure: Exception? = null
+    var createdCount = 0
+    var commitCount = 0
     private var nextId = 1
 
     override fun create(): Int {
+        createFailure?.let { throw it }
         val id = nextId++
-        val session = FakeSession(id)
+        val session = FakeSession(id, this)
         session.failWriteOn = failWriteOn
+        session.failWriteThrowable = failWriteThrowable
         session.cancelOn = cancelOnOpenWrite
         session.onCancel = cancelHook
+        session.blockWriteOn = blockWriteOn
+        session.writeGate = writeGate
+        session.onFirstWrite = onFirstWrite
         sessions[id] = session
+        createdCount += 1
         return id
     }
 

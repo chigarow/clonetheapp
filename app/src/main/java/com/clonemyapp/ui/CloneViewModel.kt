@@ -9,6 +9,7 @@ import com.clonemyapp.adapters.OutputStore
 import com.clonemyapp.adapters.SafAdapter
 import com.clonemyapp.core.container.CloneArtifact
 import com.clonemyapp.core.error.CloneException
+import com.clonemyapp.core.error.ErrorCode
 import com.clonemyapp.core.pipeline.CloneSpec
 import com.clonemyapp.domain.CloneEvent
 import com.clonemyapp.domain.CloneState
@@ -33,6 +34,7 @@ class CloneViewModel(
     private val installAdapter: InstallAdapter,
     private val output: OutputStore,
     private val runPipeline: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact,
+    val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main.immediate),
 ) {
     /** Invoked after every machine transition; the Activity re-renders. */
@@ -113,12 +115,28 @@ class CloneViewModel(
 
     fun keep() {
         val toKeep = artifact ?: return
-        output.keep(toKeep)
+        // FIX: file work runs off the main thread; storage failures surface as
+        // a typed Failed state (machine accepts Failure in Done).
+        scope.launch(ioDispatcher) {
+            try {
+                output.keep(toKeep)
+            } catch (e: CloneException) {
+                dispatch(CloneEvent.Failure(e.code, e.member))
+            }
+        }
     }
 
     fun export() {
         val toExport = artifact ?: return
-        output.export(toExport) { onUpdate?.invoke() }
+        output.export(toExport) { result ->
+            result.fold(
+                onSuccess = { onUpdate?.invoke() },
+                onFailure = { e ->
+                    // FIX: SAF export failures are surfaced, not swallowed.
+                    dispatch(CloneEvent.Failure((e as? CloneException)?.code ?: ErrorCode.OUTPUT_WRITE_FAILED))
+                },
+            )
+        }
     }
 
     private var activeSpec: CloneSpec? = null

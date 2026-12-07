@@ -10,8 +10,10 @@ import android.provider.DocumentsContract
 import com.clonemyapp.R
 import com.clonemyapp.core.container.CloneArtifact
 import com.clonemyapp.core.error.CloneException
+import com.clonemyapp.core.error.ErrorCode.INSUFFICIENT_STORAGE
 import com.clonemyapp.core.error.ErrorCode.OUTPUT_WRITE_FAILED
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -53,13 +55,16 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         dir.mkdirs()
         val stored = File(dir, source.name)
         val tmp = File(dir, "." + source.name + ".tmp")
-        Files.copy(source.toPath(), tmp.toPath(), REPLACE_EXISTING)
-        Files.move(tmp.toPath(), stored.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        try {
+            Files.copy(source.toPath(), tmp.toPath(), REPLACE_EXISTING)
+            Files.move(tmp.toPath(), stored.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (e: IOException) {
+            tmp.delete()
+            throw storageFailure(e, stored.name)
+        }
         mirrorToTree(stored)
         return listOf(stored)
-    }
-
-    override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
+    }    override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
         pendingExport = onResult
         pendingExportFile = artifact.outermostFile()
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -83,6 +88,8 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
                     source.inputStream().use { it.copyTo(out, COPY_BUFFER_BYTES) }
                 }
                 Unit
+            }.recoverCatching { e ->
+                throw e as? CloneException ?: storageFailure(e as? IOException ?: IOException("${e.javaClass.simpleName}: ${e.message}"), source.name)
             }
             main.post { callback(result) }
         }.start()
@@ -145,4 +152,23 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
                 .show()
         }
     }
+}
+
+/**
+ * T9 storage rules for output streams: ENOSPC/EDQUOT ("space"/"quota" reason)
+ * -> INSUFFICIENT_STORAGE; every other output failure -> OUTPUT_WRITE_FAILED.
+ */
+internal fun storageFailure(e: IOException, target: String): CloneException =
+    if (storageExhausted(e)) {
+        CloneException(INSUFFICIENT_STORAGE, File(target).name, "${e.javaClass.simpleName}: ${e.message}")
+    } else {
+        CloneException(OUTPUT_WRITE_FAILED, File(target).name, "${e.javaClass.simpleName} writing $target: ${e.message}")
+    }
+
+private fun storageExhausted(e: IOException): Boolean {
+    // The reason string alone decides: file paths and outer messages may carry
+    // "space"/"quota" without any storage problem (same rules as ApksWriter).
+    val reason = ((e as? java.nio.file.FileSystemException)?.reason ?: e.message)?.lowercase(java.util.Locale.US)
+        ?: return false
+    return "space" in reason || "quota" in reason
 }

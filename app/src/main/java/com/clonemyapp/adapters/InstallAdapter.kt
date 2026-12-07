@@ -133,64 +133,98 @@ class SessionJournal(private val file: File) {
  * One install runs at a time (the VM's generation guards already serialize
  * episodes); status events for any other session are ignored.
  */
+/**
+ * The pinned PackageInstaller session protocol (plan Task 12), testable against
+ * fakes: unique member names, openWrite -> complete streaming -> fsync -> close
+ * -> single commit(status receiver); journal install-sessions.json; status
+ * callback maps failures to typed codes; cancel abandons; reconciliation on
+ * start preserves sessions awaiting user action and abandons failed/canceled/stale.
+ *
+ * Cancellation is a monotonic episode token ([claim]): the caller claims before
+ * queueing, cancelActive invalidates the current token AND directly abandons the
+ * live session (never queued behind start). start holds NO monitor across the
+ * copy; it re-checks the token at the pinned points: entry, per member, per
+ * copy chunk, and immediately before commit. Status extras are processed only
+ * for the episode's own session id (session-id correlation).
+ */
 internal class InstallSessionCoordinator(
     private val provider: InstallSessionProvider,
     private val journal: SessionJournal,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    private var activeSessionId = -1
-    private var pendingUserActionDelivered = false
+    private val episode = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var liveSessionId = -1 // session owned by the in-flight start
+    @Volatile private var episodeSessionId = -1 // correlator: the session this episode committed
+    @Volatile private var pendingUserActionDelivered = false
+    private val abandonedOnce = HashSet<Int>()
     private var onOutcome: ((InstallOutcome) -> Unit)? = null
 
-    @Synchronized
-    fun start(members: List<File>, clonePackage: String, onOutcome: (InstallOutcome) -> Unit) {
-        activeSessionId = -1
-        pendingUserActionDelivered = false
+    /** Claims an episode; a later [cancelActive] invalidates the claim before any session exists. */
+    fun claim(): Long = episode.incrementAndGet()
+
+    fun start(claimed: Long, members: List<File>, clonePackage: String, onOutcome: (InstallOutcome) -> Unit) {
         this.onOutcome = onOutcome
+        pendingUserActionDelivered = false
+        if (claimed != episode.get()) return // canceled while queued/in preflight: no session, no outcome
         val sessionId = try {
             provider.create()
         } catch (e: SecurityException) {
             // No REQUEST_INSTALL_PACKAGES grant (appop/permission): policy denies sideloading.
             onOutcome(InstallOutcome.Failed(ErrorCode.INSTALL_POLICY_BLOCKED))
             return
+        } catch (e: Exception) {
+            // FIX: EVERY session-path failure delivers a typed outcome; none may escape.
+            onOutcome(InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED))
+            return
         }
         val session = try {
             provider.open(sessionId)
         } catch (e: Exception) {
-            abandon(sessionId, ErrorCode.INSTALL_SESSION_FAILED, onOutcome)
+            failSession(sessionId, ErrorCode.INSTALL_SESSION_FAILED)
             return
         }
         journal.upsert(SessionJournal.Entry(sessionId, clonePackage, SessionJournal.State.ACTIVE, nowMs()))
-        activeSessionId = sessionId
+        liveSessionId = sessionId
+        episodeSessionId = sessionId
         try {
             // Pinned protocol: unique member names, openWrite -> complete streaming ->
             // fsync -> close, then a single commit of the status receiver.
             val names = uniqueNames(members.map { it.name })
             for ((name, file) in names.zip(members)) {
+                if (claimed != episode.get()) { canceledStart(sessionId, session); return }
                 val out = session.openWrite(name, file.length())
                 try {
-                    file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
+                    file.inputStream().use { input ->
+                        val buf = ByteArray(COPY_BUFFER_BYTES)
+                        while (true) {
+                            if (claimed != episode.get()) { canceledStart(sessionId, session); return }
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
                     session.fsync(out)
                 } finally {
                     out.close()
                 }
             }
-            if (activeSessionId != sessionId) {
-                // Cancelled mid-stream: the session was already abandoned; commit nothing.
-                return
-            }
+            if (claimed != episode.get()) { canceledStart(sessionId, session); return } // never commit a dead episode
             session.commit(provider.statusReceiverFor(sessionId))
             session.close()
-        } catch (e: IOException) {
-            abandon(sessionId, ErrorCode.INSTALL_SESSION_FAILED, onOutcome)
+            // liveSessionId stays set: the session is still live (user action /
+            // platform work) until a terminal status or a cancel; canceling here
+            // must keep invalidating the correlator so late statuses are ignored.
+        } catch (e: Exception) {
+            failSession(sessionId, ErrorCode.INSTALL_SESSION_FAILED)
         }
     }
 
     /** Status extras from the commit status receiver, marshaled by the thin adapter. */
     @Synchronized
-    fun onStatus(status: Int, message: String?, confirmSender: IntentSender?) {
-        val sessionId = activeSessionId
-        if (sessionId < 0) return
+    fun onStatus(status: Int, message: String?, confirmSender: IntentSender?, statusSessionId: Int) {
+        // Session-id correlation: only the episode's own session may complete or fail it;
+        // a stale id from a canceled/previous session is ignored outright.
+        if (statusSessionId != episodeSessionId) return
         when {
             status == PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 // Awaiting user action: the session stays alive (journal keeps ACTIVE).
@@ -200,23 +234,29 @@ internal class InstallSessionCoordinator(
                 }
             }
             status == PackageInstaller.STATUS_SUCCESS -> {
-                activeSessionId = -1
-                journal.remove(sessionId)
+                episodeSessionId = -1
+                liveSessionId = -1
+                journal.remove(statusSessionId)
                 onOutcome?.invoke(InstallOutcome.Success)
             }
-            else -> abandon(sessionId, installFailureCode(status, message), onOutcome)
+            else -> failSession(statusSessionId, installFailureCode(status, message))
         }
     }
 
-    /** VM cancel: abandon the in-flight session; no terminal outcome is delivered. */
+    /**
+     * VM cancel: invalidates the episode token (a queued/preflight start will
+     * not create a session) and DIRECTLY abandons the live session; no terminal
+     * outcome is ever delivered for a canceled episode.
+     */
     @Synchronized
     fun cancelActive() {
-        val sessionId = activeSessionId
+        episode.incrementAndGet()
+        val sessionId = liveSessionId
         if (sessionId < 0) return
-        activeSessionId = -1
-        onOutcome = null
+        liveSessionId = -1
+        episodeSessionId = -1
         journal.remove(sessionId) // CANCELED state never lingers: reconcile would only prune it
-        provider.abandon(sessionId)
+        abandonOnce(sessionId)
     }
 
     /** Reconciliation on start: preserve awaiting-user-action sessions, prune the rest. */
@@ -227,16 +267,31 @@ internal class InstallSessionCoordinator(
             val preserved = entry.state == SessionJournal.State.ACTIVE && (alive == null || entry.sessionId in alive)
             if (preserved) continue
             // Stale (installer no longer lists it) or failed/canceled leftover.
-            if (alive != null && entry.sessionId in alive) provider.abandon(entry.sessionId)
+            if (alive != null && entry.sessionId in alive) abandonOnce(entry.sessionId)
             journal.remove(entry.sessionId)
         }
     }
 
-    private fun abandon(sessionId: Int, code: ErrorCode, onOutcome: ((InstallOutcome) -> Unit)?) {
-        if (activeSessionId == sessionId) activeSessionId = -1
+    private fun failSession(sessionId: Int, code: ErrorCode) {
+        liveSessionId = -1
+        episodeSessionId = -1 // late statuses for the failed session are ignored
         journal.remove(sessionId)
-        provider.abandon(sessionId)
+        abandonOnce(sessionId)
         onOutcome?.invoke(InstallOutcome.Failed(code))
+    }
+
+    /** Canceled mid-start: cleanup without an outcome (cancelActive already abandoned). */
+    private fun canceledStart(sessionId: Int, session: InstallSessionHandle) {
+        liveSessionId = -1
+        episodeSessionId = -1
+        journal.remove(sessionId)
+        abandonOnce(sessionId) // idempotent when cancelActive got here first
+        runCatching { session.close() }
+    }
+
+    private fun abandonOnce(sessionId: Int) {
+        val first = synchronized(abandonedOnce) { abandonedOnce.add(sessionId) }
+        if (first) provider.abandon(sessionId)
     }
 
     private companion object {
@@ -270,7 +325,7 @@ class AndroidInstallAdapter(context: Context) : InstallAdapter {
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
                 PendingIntent.getActivity(appContext, sessionId, it, flags).intentSender
             }
-            main.post { coordinator.onStatus(status, message, sender) }
+            main.post { coordinator.onStatus(status, message, sender, sessionId) }
         }
     }
 
@@ -292,13 +347,16 @@ class AndroidInstallAdapter(context: Context) : InstallAdapter {
     ) {
         // intent: preflight (PreflightInstallAdapter) already applied the Fresh/Update
         // policy; MODE_FULL_INSTALL handles both on the platform side.
+        val claimed = coordinator.claim() // cancels after this point kill the episode
         worker.execute {
-            coordinator.start(members, clonePackage) { outcome -> main.post { onResult(outcome) } }
+            coordinator.start(claimed, members, clonePackage) { outcome -> main.post { onResult(outcome) } }
         }
     }
 
     override fun cancelActiveSession() {
-        worker.execute { coordinator.cancelActive() }
+        // Direct, never queued behind start: invalidates the episode token and
+        // abandons the live session on the caller's thread (binder call).
+        coordinator.cancelActive()
     }
 
     private inner class AndroidSessions : InstallSessionProvider {

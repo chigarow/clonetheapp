@@ -79,24 +79,33 @@ class PreflightInstallAdapter(
     private val runner: (Runnable) -> Unit = { it.run() },
     private val postOutcome: (Runnable) -> Unit = { it.run() },
 ) : InstallAdapter {
+    @Volatile private var pendingCancel = false // a cancel that landed while the probe ran
+
     override fun install(
         members: List<File>,
         clonePackage: String,
         intent: InstallIntent,
         onResult: (InstallOutcome) -> Unit,
     ) {
+        pendingCancel = false // a fresh install call always starts a new episode
         runner {
             val probe = probe(members, clonePackage)
-            val blockers = if (probe == null) {
-                emptyList()
-            } else {
-                preflight.check(
-                    intent, probe.facts, probe.deviceApi,
-                    members.sumOf { it.length() }, probe.freeBytes,
-                    probe.installedSignerMatches, probe.installedVersionCode,
-                    probe.newVersionCode, probe.revisions,
-                )
+            if (pendingCancel) {
+                pendingCancel = false
+                return@runner // canceled during preflight: no session, no outcome
             }
+            // FIX: fail-closed. A probe that could not establish facts is a typed
+            // blocker, never a silent pass.
+            if (probe == null) {
+                postOutcome { onResult(InstallOutcome.Failed(ErrorCode.INPUT_UNREADABLE)) }
+                return@runner
+            }
+            val blockers = preflight.check(
+                intent, probe.facts, probe.deviceApi,
+                members.sumOf { it.length() }, probe.freeBytes,
+                probe.installedSignerMatches, probe.installedVersionCode,
+                probe.newVersionCode, probe.revisions,
+            )
             if (blockers.isEmpty()) {
                 delegate.install(members, clonePackage, intent, onResult)
             } else {
@@ -105,5 +114,8 @@ class PreflightInstallAdapter(
         }
     }
 
-    override fun cancelActiveSession() = delegate.cancelActiveSession()
+    override fun cancelActiveSession() {
+        pendingCancel = true
+        delegate.cancelActiveSession()
+    }
 }
