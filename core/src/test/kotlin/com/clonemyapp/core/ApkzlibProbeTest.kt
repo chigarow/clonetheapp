@@ -9,6 +9,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 internal fun alignedOptions() = ZFileOptions().apply {
     alignmentRule = AlignmentRules.compose(
@@ -33,14 +35,38 @@ class ApkzlibProbeTest {
         val source = File(temp.root, "source.apk")
         val target = File(temp.root, "target.apk")
         fixture(source)
-        val original = records(source)
+        // Include a DEFLATED entry that would grow when compressed. add(..., true)
+        // permits compression, but does not guarantee preserving DEFLATED.
+        val tiny = File(temp.root, "tiny.zip")
+        ZipOutputStream(tiny.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("assets/tiny-deflated.bin"))
+            zip.write(7)
+            zip.closeEntry()
+        }
+        val original = records(source) + records(tiny)
         assertEquals(ZipEntry.DEFLATED, original.single { it.name.endsWith("compressed.txt") }.method)
-        ZFile.openReadOnly(source).use { input ->
-            ZFile(target, alignedOptions()).use { output ->
-                output.mergeFrom(input) { false }
-                output.add("forced-stored.txt", "compressible ".repeat(2000).byteInputStream(), false)
-                output.add("AndroidManifest.xml", "patched manifest".byteInputStream(), false)
+        // Native ZIP copy controls the method explicitly, without Guava-typed APIs.
+        ZipOutputStream(target.outputStream()).use { output ->
+            for (file in listOf(source, tiny)) ZipFile(file).use { input ->
+                for (entry in input.entries()) {
+                    val copy = ZipEntry(entry.name).apply {
+                        method = entry.method
+                        if (method == ZipEntry.STORED) {
+                            size = entry.size
+                            crc = entry.crc
+                        }
+                    }
+                    output.putNextEntry(copy)
+                    input.getInputStream(entry).use { it.copyTo(output) }
+                    output.closeEntry()
+                }
             }
+        }
+        ZFile(target, alignedOptions()).use { output ->
+            output.add("forced-stored.txt", "compressible ".repeat(2000).byteInputStream(), false)
+            output.get("AndroidManifest.xml")!!.delete()
+            output.add("AndroidManifest.xml", "patched manifest".byteInputStream(), false)
+            output.realign()
         }
         val copied = records(target)
         for (entry in original) {
