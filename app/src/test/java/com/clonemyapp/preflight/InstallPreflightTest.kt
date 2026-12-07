@@ -236,6 +236,37 @@ class InstallPreflightTest {
         assertEquals(com.clonemyapp.adapters.InstallOutcome.Success, outcome)
     }
 
+    // --- alpha fix: cancel landing between the pendingCancel read and delegate.install ---
+
+    @Test
+    fun `cancel during the policy check never creates a session`() {
+        val delegate = RecordingInstall()
+        lateinit var adapter: PreflightInstallAdapter
+        val probe = PreflightProbe(facts(30), deviceApi = 33, freeBytes = 100,
+            installedSignerMatches = null, installedVersionCode = null, newVersionCode = 5, revisions = null)
+        // The cancel fires INSIDE check(): after the composite's pendingCancel
+        // read, right before the delegate's fresh claim (alpha's window).
+        val cancelingPreflight = object : InstallPreflight() {
+            override fun check(
+                intent: InstallIntent,
+                facts: MemberFacts,
+                deviceApi: Int,
+                requiredBytes: Long,
+                freeBytes: Long,
+                installedSignerMatches: Boolean?,
+                installedVersionCode: Long?,
+                newVersionCode: Long?,
+                revisions: Pair<Int, Int>?,
+            ): List<ErrorCode> {
+                adapter.cancelActiveSession()
+                return emptyList()
+            }
+        }
+        adapter = PreflightInstallAdapter(cancelingPreflight, { _, _ -> probe }, delegate)
+        adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.FreshInstall) { }
+        assertEquals("a cancel in the read->install window must not mint a fresh claim", 0, delegate.calls)
+    }
+
     private class RecordingInstall : com.clonemyapp.adapters.InstallAdapter {
         var calls = 0
         override fun install(

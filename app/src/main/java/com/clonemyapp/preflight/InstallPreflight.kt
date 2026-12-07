@@ -20,8 +20,7 @@ data class PreflightProbe(
 
 /**
  * Pure install policy table (plan Task 12). Floors platform-doc verified at
- * execution (2026-12-08, exact quotes in task-12-report.md):
- *  - Android 14 / API 34: targetSdkVersion < 23 cannot be installed.
+ * execution (2026-12-08, exact quotes in task-12-report.md): *  - Android 14 / API 34: targetSdkVersion < 23 cannot be installed.
  *    developer.android.com/about/versions/14/behavior-changes-all#minimum-installable-target-api-level
  *  - Android 15 / API 35+: targetSdkVersion < 24 cannot be installed.
  *    developer.android.com/about/versions/15/behavior-changes-all#increased-minimum-target-sdk-version-from-23-to-24
@@ -29,8 +28,8 @@ data class PreflightProbe(
  * Update-scoped checks (signer mismatch, downgrade) apply only when intent == Update;
  * targetSdk comes from the base MemberFacts (pinned T2 derivation), never a re-parse.
  */
-class InstallPreflight {
-    fun check(
+open class InstallPreflight {
+    open fun check(
         intent: InstallIntent,
         facts: MemberFacts,
         deviceApi: Int,
@@ -107,6 +106,13 @@ class PreflightInstallAdapter(
                 probe.newVersionCode, probe.revisions,
             )
             if (blockers.isEmpty()) {
+                // Alpha fix: the pendingCancel read above predates the (possibly
+                // slow) policy check; re-check right before the delegate mints
+                // its fresh claim so a cancel landing in that window is observed.
+                if (pendingCancel) {
+                    pendingCancel = false
+                    return@runner
+                }
                 delegate.install(members, clonePackage, intent, onResult)
             } else {
                 postOutcome { onResult(InstallOutcome.Failed(blockers.first())) }
