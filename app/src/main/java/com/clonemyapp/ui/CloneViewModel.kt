@@ -40,6 +40,15 @@ class CloneViewModel(
     /** Invoked after every machine transition; the Activity re-renders. */
     var onUpdate: (() -> Unit)? = null
 
+    /** Invoked on the main dispatcher when the persisted store tree is revoked or mirror fails. */
+    var onOutputRevoked: ((CloneException) -> Unit)? = null
+
+    init {
+        // The store may fire the revoke callback from any thread (keep runs on
+        // ioDispatcher); marshal it to the VM scope (main) before UI touches it.
+        output.setOnTreeRevoked { e -> scope.launch { onOutputRevoked?.invoke(e) } }
+    }
+
     val state: CloneState get() = machine.state
     val keepScreenOn: Boolean get() = machine.keepScreenOn
     val canKeep: Boolean get() = machine.canKeep

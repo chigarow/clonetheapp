@@ -103,7 +103,8 @@ class MainActivity : Activity() {
             runPipeline = realRun,
         )
         vm.onUpdate = { runOnUiThread { render() } }
-        output.onTreeRevoked = { AndroidOutputStore.revokedPrompt(this, output) }
+        // The VM marshals this to main; the store fires it from the io worker.
+        vm.onOutputRevoked = { AndroidOutputStore.revokedPrompt(this, output) }
         render()
     }
 

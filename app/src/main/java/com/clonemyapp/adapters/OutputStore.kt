@@ -25,13 +25,20 @@ interface OutputStore {
 
     /** Launches a SAF create-document flow for the artifact; reports the outcome. */
     fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit)
+
+    /**
+     * Registers the tree-revoked/fail handler. Implementations may fire it from
+     * ANY thread (keep runs on a worker); the receiver marshals to main.
+     */
+    fun setOnTreeRevoked(callback: ((CloneException) -> Unit)?) {}
 }
 
 /**
  * Real store: Keep writes the artifact into the pinned default dir
  * (getExternalFilesDir(null)/clones/, filesDir fallback) with tmp+rename, and
  * best-effort mirrors it into the user-picked persisted tree when one exists.
- * Revoked tree access fires [onTreeRevoked] (typed error + re-pick prompt).
+ * Revoked tree access fires the registered [setOnTreeRevoked] handler (typed
+ * error + re-pick prompt), possibly from a worker thread.
  * Export is ACTION_CREATE_DOCUMENT titled with the artifact file name, which is
  * the pipeline's <label>.apk / <label>.apks naming.
  */
@@ -40,7 +47,10 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
     private val main = Handler(Looper.getMainLooper())
 
     /** Fired with the typed error when the persisted store tree was revoked or failed; the UI re-prompts. */
-    var onTreeRevoked: ((CloneException) -> Unit)? = null
+    private var treeRevokedCallback: ((CloneException) -> Unit)? = null
+    override fun setOnTreeRevoked(callback: ((CloneException) -> Unit)?) {
+        treeRevokedCallback = callback
+    }
 
     private var pendingExport: ((Result<Unit>) -> Unit)? = null
     private var pendingExportFile: File? = null
@@ -115,7 +125,7 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         val alive = activity.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
         if (!alive) {
             // Pinned: revoked persisted access -> typed error + re-pick prompt.
-            onTreeRevoked?.invoke(CloneException(OUTPUT_WRITE_FAILED, member = stored.name, detail = "store folder access revoked"))
+            treeRevokedCallback?.invoke(CloneException(OUTPUT_WRITE_FAILED, member = stored.name, detail = "store folder access revoked"))
             return
         }
         runCatching {
@@ -126,7 +136,7 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
                 stored.inputStream().use { it.copyTo(out, COPY_BUFFER_BYTES) }
             }
         }.onFailure {
-            onTreeRevoked?.invoke(CloneException(OUTPUT_WRITE_FAILED, member = stored.name, detail = "store folder mirror failed: ${it.message}"))
+            treeRevokedCallback?.invoke(CloneException(OUTPUT_WRITE_FAILED, member = stored.name, detail = "store folder mirror failed: ${it.message}"))
         }
     }
 

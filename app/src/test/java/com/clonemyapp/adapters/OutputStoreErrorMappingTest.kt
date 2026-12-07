@@ -12,6 +12,8 @@ import java.io.IOException
 import java.nio.file.FileSystemException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -88,6 +90,80 @@ class OutputStoreErrorMappingTest {
         val state = vm.state
         assertTrue("export failure must surface Failed", state is CloneState.Failed)
         assertEquals(OUTPUT_WRITE_FAILED, (state as CloneState.Failed).code)
+    }
+
+    // --- FIX (round 2): the tree-revoke callback must be marshaled to main ---
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `tree revoked callback is marshaled to the main dispatcher`() {
+        val mainExec = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "test-main") }
+        val ioExec = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "test-io") }
+        try {
+            val main = mainExec.asCoroutineDispatcher()
+            val io = ioExec.asCoroutineDispatcher()
+
+            // The store fires the revoke callback from INSIDE keep (i.e. from the
+            // io dispatcher thread, exactly like mirrorToTree in production).
+            val revokeDuringKeep = object : OutputStore {
+                var revokeCallback: ((CloneException) -> Unit)? = null
+                override fun setOnTreeRevoked(callback: ((CloneException) -> Unit)?) {
+                    revokeCallback = callback
+                }
+
+                override fun keep(artifact: CloneArtifact): List<File> {
+                    revokeCallback?.invoke(CloneException(OUTPUT_WRITE_FAILED, outerArtifactName(artifact), "tree revoked"))
+                    return listOf(outerArtifactFile(artifact))
+                }
+
+                override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+            }
+
+            val vm = CloneViewModel(
+                saf = object : SafAdapter {
+                    override fun openApk(onPicked: (SourceSummary) -> Unit) =
+                        onPicked(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"))
+                },
+                installedApps = object : InstalledAppsAdapter {
+                    override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+                },
+                installAdapter = object : InstallAdapter {
+                    override fun install(
+                        members: List<File>,
+                        clonePackage: String,
+                        intent: InstallIntent,
+                        onResult: (InstallOutcome) -> Unit,
+                    ) = onResult(InstallOutcome.Success)
+                },
+                output = revokeDuringKeep,
+                runPipeline = { spec, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
+                ioDispatcher = io,
+                scope = CoroutineScope(main),
+            )
+            var revokedOn: String? = null
+            val revoked = java.util.concurrent.CountDownLatch(1)
+            vm.onOutputRevoked = { _ ->
+                revokedOn = Thread.currentThread().name
+                revoked.countDown()
+            }
+            vm.pickApkFile()
+            vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+            awaitUntil(5000) { vm.state is CloneState.Done }
+            vm.keep() // runs on io; the store fires the callback from the io thread
+            assertTrue("revoke callback must arrive", revoked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(
+                "the revoke callback must be dispatched to the main dispatcher, not the io thread (was on '$revokedOn')",
+                revokedOn!!.startsWith("test-main"),
+            )
+        } finally {
+            mainExec.shutdownNow()
+            ioExec.shutdownNow()
+        }
+    }
+
+    private fun awaitUntil(timeoutMs: Long, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(10)
     }
 }
 
