@@ -41,6 +41,25 @@ interface SafAdapter {
 data class PickDelivery(val summary: SourceSummary, val stagedFile: java.io.File, val displayName: String)
 
 /**
+ * Round 7: ONE sanitization pass at the pick entry — its output feeds
+ * displayName, fileBase and the staged path. Provider display names are
+ * untrusted: path separators become spaces, control characters drop, dot
+ * segments never survive, and the result is byte-capped so the
+ * "pick-<uuid>-" prefix (42 bytes) keeps the staged file name within the
+ * 255-byte filename limit.
+ */
+fun sanitizeDisplayName(raw: String): String {
+    val noSeparators = raw.replace('/', ' ').replace('\\', ' ')
+    val noControls = noSeparators.replace(Regex("[\\x00-\\x1f\\x7f]"), "")
+    val noDotSegments = noControls.replace("..", "")
+    val name = noDotSegments.trim(' ', '.').ifEmpty { "picked.apk" }
+    val budget = 255 - 42 // "pick-" (5) + uuid (36) + '-' (1)
+    var out = name
+    while (out.toByteArray(Charsets.UTF_8).size > budget) out = out.dropLast(1)
+    return out
+}
+
+/**
  * Round 6 (F1): staged pick file name — unique PER DELIVERY via UUID.
  * Generation counters reset when the Activity recreates the ViewModel, so
  * `pick-<generation>-<name>` could collide across VM instances sharing the
@@ -87,7 +106,9 @@ class SafSourceAdapter(
             return
         }
         val resolver = activity.contentResolver
-        val name = queryDisplayName(picked) ?: "picked.apk"
+        // Round 7: sanitize ONCE at the pick entry; everything downstream
+        // (staged path, displayName, fileBase) uses the sanitized name.
+        val name = sanitizeDisplayName(queryDisplayName(picked) ?: "picked.apk")
         picksDir.mkdirs()
         // Round 6 (F1): per-DELIVERY uuid path — immune to VM-recreation
         // counter resets; the display name stays for traceability.

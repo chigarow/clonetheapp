@@ -402,7 +402,9 @@ class CloneViewModelTest {
         override fun openApk() = Unit
 
         override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
-            val name = uri as? String ?: return onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "pick", detail = "no uri"))
+            // Round 7: mirror the real adapter — sanitize ONCE at the entry.
+            val name = (uri as? String)?.let { com.clonemyapp.adapters.sanitizeDisplayName(it) }
+                ?: return onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "pick", detail = "no uri"))
             val staged = File(picksDir, com.clonemyapp.adapters.stagedPickName(name))
             val payload = "bytes of $name (${java.util.UUID.randomUUID()})"
             staged.writeText(payload)
@@ -515,6 +517,28 @@ class CloneViewModelTest {
         val ready = vm.state as CloneState.SourceReady
         assertEquals("label fallback uses the display name, not the staging path", "Photos", ready.summary.fileBase)
         assertEquals("Photos 2", ready.suggestedLabel)
+    }
+
+    @Test fun `hostile display names sanitize at the pick entry`() {
+        val io = QueuingDispatcher()
+        val main = QueuingDispatcher()
+        val picks = java.nio.file.Files.createTempDirectory("round7-picks").toFile()
+        val vm = CloneViewModel(
+            saf = StagingFakeSaf(picks),
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = io,
+            scope = CoroutineScope(main),
+        )
+        vm.pickApkFile()
+        vm.onPickDelivered("../../evil\n\t.apk") // hostile provider name
+        io.flushAll()
+        main.flushAll()
+        val ready = vm.state as CloneState.SourceReady
+        assertEquals("fileBase comes from the sanitized display name", "evil", ready.summary.fileBase)
+        assertEquals("evil 2", ready.suggestedLabel)
     }
 
     @Test fun `sourceready renders only after the staged bind landed`() {
