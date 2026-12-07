@@ -2,7 +2,7 @@ package com.clonemyapp.core.pipeline
 
 /** Clone inputs decided by the app layer before the pipeline runs. */
 data class CloneSpec(
-    /** Must match the source's base member package; the pipeline derives this from the inspected source. */
+    /** Caller-supplied; the pipeline does not derive it. Must match the source's base member package. */
     val originalPackage: String,
     val clonePackage: String,
     val labelLiteral: String?,

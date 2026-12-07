@@ -462,7 +462,23 @@ class ClonePipelineTest {
         val bytes = crafted.readBytes()
         crafted.writeBytes(bytes.copyOfRange(0, bytes.size - 21))
         val failure = assertValidation { pipeline().requireSignedAlignment(crafted, "base.apk") }
-        assertTrue(failure.detail?.contains("end of central directory") == true)
+        assertTrue(failure.detail?.contains("EOCD signature") == true)
+    }
+
+    @Test
+    fun `alignment re-read rejects a large archive whose EOCD signature is absent`() {
+        val crafted = File(temp.root, "no-eocd-large.apk")
+        ZipOutputStream(FileOutputStream(crafted)).use { out ->
+            // Entry data pushes the file past the 65557-byte EOCD scan window, so the
+            // scan terminates at a non-negative floor instead of running off the file.
+            out.putNextEntry(ZipEntry("a")); out.write(ByteArray(70_000)); out.closeEntry()
+        }
+        val bytes = crafted.readBytes()
+        val eocd = bytes.size - 22
+        for (shift in 0 until 4) bytes[eocd + shift] = 0x00.toByte() // destroy the signature magic
+        crafted.writeBytes(bytes)
+        val failure = assertValidation { pipeline().requireSignedAlignment(crafted, "base.apk") }
+        assertTrue(failure.detail?.contains("no EOCD signature") == true)
     }
 
     @Test

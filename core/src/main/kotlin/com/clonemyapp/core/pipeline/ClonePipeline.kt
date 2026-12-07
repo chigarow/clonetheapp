@@ -53,6 +53,12 @@ class ClonePipeline(
     private val keyStore: () -> CloneKeyHandle,
     private val apksWriter: ApksWriter = ApksWriter(),
 ) {
+    /**
+     * Clone one source into a publishable artifact. Lifetime contract: a
+     * [CloneArtifact.SingleApk] result is a self-contained copy in outDir; a set's
+     * [CloneArtifact.ApksArchive.members] live under workDir and are valid only
+     * until that directory is deleted.
+     */
     fun run(source: ApkSource, spec: CloneSpec, workDir: File, outDir: File, device: DeviceProfile): CloneArtifact {
         // Run-owned scratch: reader extraction dirs (flat|bundletool|apkm|xapk) and
         // the rebuilt/signed intermediates all land inside one cleanup boundary.
@@ -142,9 +148,11 @@ class ClonePipeline(
         CloneException(REBUILD_VALIDATION_FAILED, member, detail)
 
     /**
-     * Post-signing re-read, fail-closed: EOCD must be found with a comment length
-     * that matches the file, and every parser failure is the typed validation
-     * failure, never a raw IO error. resources.arsc %4, STORED .so %16384.
+     * Post-signing re-read, fail-closed: the EOCD scan verifies the signature magic
+     * at the located offset and not-found is the typed validation failure at any
+     * file size; the comment length must match the file, and every parser IO/seek
+     * failure is the typed validation failure, never a raw IO error.
+     * resources.arsc %4, STORED .so %16384.
      */
     internal fun requireSignedAlignment(signed: File, member: String) {
         try {
@@ -152,12 +160,16 @@ class ClonePipeline(
                 fun u16(): Int = input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
                 fun u32(): Long = u16().toLong() or (u16().toLong() shl 16)
                 var end = input.length() - EOCD_MIN_BYTES
+                var found = false
                 while (end >= maxOf(0L, input.length() - EOCD_SCAN_WINDOW)) {
                     input.seek(end)
-                    if (u32() == EOCD_SIGNATURE) break
+                    if (u32() == EOCD_SIGNATURE) {
+                        found = true
+                        break
+                    }
                     end--
                 }
-                if (end < 0) throw validation(member, "signed output has no end of central directory")
+                if (!found) throw validation(member, "signed output has no EOCD signature")
                 input.seek(end + 10)
                 val count = u16()
                 input.seek(end + 16)
