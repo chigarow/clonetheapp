@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ErrorCodeTest {
-    @Test fun `stable taxonomy contains exactly the 41 specified ids`() {
+    @Test fun `stable taxonomy contains exactly the 42 specified ids`() {
         val expected = """
             INPUT_UNREADABLE UNKNOWN_CONTAINER_LAYOUT UNSUPPORTED_CONTAINER_SCHEMA
             CORRUPT_ARCHIVE UNSAFE_ARCHIVE_PATH DUPLICATE_ARCHIVE_ENTRY ARCHIVE_LIMIT_EXCEEDED
@@ -17,10 +17,11 @@ class ErrorCodeTest {
             PERMISSION_TREE_UNSUPPORTED UNRESOLVABLE_MANIFEST_VALUE
             UNSUPPORTED_REQUIRED_MANIFEST_REWRITE REWRITE_NAME_COLLISION
             REBUILD_VALIDATION_FAILED SIGNATURE_VERIFICATION_FAILED EXPORT_ZIP32_LIMIT_EXCEEDED
+            OUTPUT_WRITE_FAILED
             INSUFFICIENT_STORAGE TARGET_SDK_INSTALL_BLOCKED UPDATE_SIGNER_MISMATCH
             VERSION_OR_REVISION_DOWNGRADE INSTALL_POLICY_BLOCKED INSTALL_SESSION_FAILED
         """.trimIndent().split(Regex("\\s+"))
-        assertEquals(41, ErrorCode.entries.size)
+        assertEquals(42, ErrorCode.entries.size)
         assertEquals(expected.toSet(), ErrorCode.entries.map { it.id }.toSet())
         assertTrue(ErrorCode.entries.all { it.message.isNotBlank() })
     }

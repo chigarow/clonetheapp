@@ -39,7 +39,9 @@ class ApksWriterTest {
         try {
             assumeFalse("privileged host bypasses permission checks", dir.canWrite())
             val out = File(dir, "clone.apks")
-            assertThrows(Exception::class.java) { ApksWriter().write(inputs, meta, out) }
+            val failure = assertThrows(CloneException::class.java) { ApksWriter().write(inputs, meta, out) }
+            assertEquals(ErrorCode.OUTPUT_WRITE_FAILED, failure.code)
+            assertEquals("clone.apks", failure.member)
             assertFalse(out.exists())
             assertTrue(dir.listFiles()!!.isEmpty())
         } finally {
@@ -50,9 +52,38 @@ class ApksWriterTest {
     @Test fun `missing member preserves an existing export and cleans temporary files`() {
         val out = temp.newFile("clone.apks").apply { writeText("previous export") }
         val missing = ApksMember(File(temp.root, "missing.apk"), "base.apk", null)
-        assertThrows(Exception::class.java) { ApksWriter().write(listOf(missing), meta, out) }
+        val failure = assertThrows(CloneException::class.java) { ApksWriter().write(listOf(missing), meta, out) }
+        assertEquals(ErrorCode.INPUT_UNREADABLE, failure.code)
+        assertEquals("base.apk", failure.member)
         assertEquals("previous export", out.readText())
         assertEquals(listOf("clone.apks"), temp.root.list()!!.toList())
+    }
+
+    @Test fun `mid read failures translate to input unreadable with the member name`() {
+        val failure = assertThrows(CloneException::class.java) {
+            ApksWriter().pump("split_config.en.apk", object : java.io.InputStream() {
+                override fun read(): Int = throw java.io.IOException("device failure mid-read")
+            }) { _, _ -> }
+        }
+        assertEquals(ErrorCode.INPUT_UNREADABLE, failure.code)
+        assertEquals("split_config.en.apk", failure.member)
+    }
+
+    @Test fun `output failures split storage exhaustion from other write errors`() {
+        val writer = ApksWriter()
+        val enospc = writer.outputFailure(
+            java.nio.file.FileSystemException("clone.apks", null, "No space left on device"), "clone.apks")
+        assertEquals(ErrorCode.INSUFFICIENT_STORAGE, enospc.code)
+        assertEquals("clone.apks", enospc.member)
+        val quota = writer.outputFailure(
+            java.nio.file.FileSystemException("clone.apks", null, "Disk quota exceeded"), "clone.apks")
+        assertEquals(ErrorCode.INSUFFICIENT_STORAGE, quota.code)
+        val denied = writer.outputFailure(java.nio.file.AccessDeniedException("clone.apks"), "clone.apks")
+        assertEquals(ErrorCode.OUTPUT_WRITE_FAILED, denied.code)
+        assertEquals("clone.apks", denied.member)
+        val generic = writer.outputFailure(java.io.IOException("disk I/O error"), "clone.apks")
+        assertEquals(ErrorCode.OUTPUT_WRITE_FAILED, generic.code)
+        assertEquals("clone.apks", generic.member)
     }
 
     @Test fun `unsafe and non manifest derived member names are rejected`() {
@@ -137,8 +168,32 @@ class ApksWriterTest {
             ApksWriter(maxOutputOffset = end).write(inputs, meta, rejected)
         }
         assertEquals(ErrorCode.EXPORT_ZIP32_LIMIT_EXCEEDED, failure.code)
+        assertNull("preflight rejection", failure.member)
+        val underestimated = inputs.map { member ->
+            member.copy(file = object : File(member.file.path) {
+                override fun length(): Long = 0
+            })
+        }
+        val actualFailure = assertThrows(CloneException::class.java) {
+            ApksWriter(maxOutputOffset = end).write(underestimated, meta, rejected)
+        }
+        assertEquals(ErrorCode.EXPORT_ZIP32_LIMIT_EXCEEDED, actualFailure.code)
+        assertEquals(rejected.name, actualFailure.member)
+        ApksWriter(maxOutputOffset = end + 1).write(underestimated, meta, accepted)
+        assertEquals(end, accepted.length() - 22)
         assertFalse(rejected.exists())
         assertFalse(temp.root.list()!!.any { it.endsWith(".tmp") })
+    }
+
+    @Test fun `post write guard never relaxes shared ceiling`() {
+        val ceiling = com.clonemyapp.core.zip.ZIP32_OUTPUT_CEILING
+        val writer = ApksWriter(maxOutputOffset = Long.MAX_VALUE)
+        writer.guardOutputEnd(ceiling - 1, "clone.apks")
+        val failure = assertThrows(CloneException::class.java) {
+            writer.guardOutputEnd(ceiling, "clone.apks")
+        }
+        assertEquals(ErrorCode.EXPORT_ZIP32_LIMIT_EXCEEDED, failure.code)
+        assertEquals("clone.apks", failure.member)
     }
 
     @Test fun `duplicate member names are rejected without output`() {

@@ -1,13 +1,23 @@
 package com.clonemyapp.core.output
 
 import com.clonemyapp.core.error.CloneException
-import com.clonemyapp.core.error.ErrorCode.*
+import com.clonemyapp.core.error.ErrorCode.DUPLICATE_ARCHIVE_ENTRY
+import com.clonemyapp.core.error.ErrorCode.EXPORT_ZIP32_LIMIT_EXCEEDED
+import com.clonemyapp.core.error.ErrorCode.INPUT_UNREADABLE
+import com.clonemyapp.core.error.ErrorCode.INSUFFICIENT_STORAGE
+import com.clonemyapp.core.error.ErrorCode.OUTPUT_WRITE_FAILED
+import com.clonemyapp.core.error.ErrorCode.UNSAFE_ARCHIVE_PATH
 import com.clonemyapp.core.zip.RebuildLimits
 import com.clonemyapp.core.zip.StreamLimiter
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.Locale
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -30,38 +40,31 @@ class ApksWriter(
             members.map { it.file.length() } + bytes.size.toLong(),
             members.map { it.name } + "clone_meta.json",
         )
-        val temporary = Files.createTempFile(out.absoluteFile.parentFile.toPath(), ".apks-", ".tmp")
+        val target = out.absoluteFile.path
+        val temporary = try {
+            Files.createTempFile(out.absoluteFile.parentFile.toPath(), ".apks-", ".tmp")
+        } catch (e: IOException) {
+            throw outputFailure(e, target)
+        }
         try {
             val limiter = StreamLimiter(limits)
             val copyLimiter = StreamLimiter(limits)
             ZipOutputStream(Files.newOutputStream(temporary).buffered()).use { zip ->
                 for (member in members) {
-                    val crc = CRC32()
-                    var size = 0L
                     limiter.beginEntry(member.name)
-                    member.file.inputStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            limiter.onBytes(count, member.name)
-                            crc.update(buffer, 0, count)
-                            size += count
-                        }
+                    val crc = CRC32()
+                    val size = pump(member.name, open(member)) { buffer, count ->
+                        limiter.onBytes(count, member.name)
+                        crc.update(buffer, 0, count)
                     }
                     limiter.endEntry(size, member.name)
                     zip.putNextEntry(storedEntry(member.name, size, crc.value))
                     copyLimiter.beginEntry(member.name)
-                    member.file.inputStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            copyLimiter.onBytes(count, member.name)
-                            zip.write(buffer, 0, count)
-                        }
+                    val copied = pump(member.name, open(member)) { buffer, count ->
+                        copyLimiter.onBytes(count, member.name)
+                        zip.write(buffer, 0, count)
                     }
-                    copyLimiter.endEntry(size, member.name)
+                    copyLimiter.endEntry(copied, member.name)
                     zip.closeEntry()
                 }
                 copyLimiter.beginEntry("clone_meta.json")
@@ -71,13 +74,76 @@ class ApksWriter(
                 zip.write(bytes)
                 zip.closeEntry()
             }
-            // STORED records have no descriptors, comments or extras, so EOCD is exactly 22 bytes.
-            if (Files.size(temporary) - 22 >= maxOutputOffset)
-                throw CloneException(EXPORT_ZIP32_LIMIT_EXCEEDED, out.name, "central directory end exceeds output ceiling")
+            guardOutputEnd(Files.size(temporary) - 22, out.name)
             Files.move(temporary, out.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (e: CloneException) {
+            throw e
+        } catch (e: IOException) {
+            throw outputFailure(e, target)
         } finally {
-            Files.deleteIfExists(temporary)
+            try {
+                Files.deleteIfExists(temporary)
+            } catch (ignored: IOException) {
+                // Best effort: a successful move leaves nothing to delete, and a secondary
+                // cleanup failure must not mask the typed primary failure.
+            }
         }
+    }
+
+    /**
+     * Post-write backstop for sizes preflight could not see, unified with the
+     * preflight ceiling through the shared ZIP32 margin.
+     */
+    internal fun guardOutputEnd(end: Long, member: String) {
+        if (end >= minOf(maxOutputOffset, com.clonemyapp.core.zip.ZIP32_OUTPUT_CEILING))
+            throw CloneException(EXPORT_ZIP32_LIMIT_EXCEEDED, member, "central directory end exceeds output ceiling")
+    }
+
+    /**
+     * The single translated member-read path shared by both passes. Open and read
+     * failures become INPUT_UNREADABLE with the archive member's name; limit errors
+     * thrown by [onChunk] pass through untouched.
+     */
+    internal fun pump(name: String, source: InputStream, onChunk: (ByteArray, Int) -> Unit): Long {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        source.use { input ->
+            while (true) {
+                val count = try {
+                    input.read(buffer)
+                } catch (e: IOException) {
+                    throw CloneException(INPUT_UNREADABLE, name, "${e.javaClass.simpleName} reading $name: ${e.message}")
+                }
+                if (count < 0) return total
+                onChunk(buffer, count)
+                total += count
+            }
+        }
+        return total
+    }
+
+    private fun open(member: ApksMember): InputStream = try {
+        member.file.inputStream()
+    } catch (e: FileNotFoundException) {
+        throw CloneException(INPUT_UNREADABLE, member.name, e.message)
+    } catch (e: IOException) {
+        throw CloneException(INPUT_UNREADABLE, member.name, "${e.javaClass.simpleName} opening ${member.file.path}: ${e.message}")
+    }
+
+    /** ENOSPC/EDQUOT map to INSUFFICIENT_STORAGE; every other output failure is OUTPUT_WRITE_FAILED. */
+    internal fun outputFailure(e: IOException, target: String): CloneException =
+        if (storageExhausted(e))
+            CloneException(INSUFFICIENT_STORAGE, outName(target), "${e.javaClass.simpleName}: ${e.message}")
+        else
+            CloneException(OUTPUT_WRITE_FAILED, outName(target), "${e.javaClass.simpleName} writing $target: ${e.message}")
+
+    private fun outName(target: String) = File(target).name
+
+    private fun storageExhausted(e: IOException): Boolean {
+        val reason = ((e as? FileSystemException)?.reason ?: e.message).orEmpty().lowercase(Locale.US)
+        // ponytail: strerror matching ("No space left on device", "Disk quota exceeded")
+        // because java.io does not expose errno; revisit if a JDK ever surfaces it.
+        return "space" in reason || "quota" in reason
     }
 
     private fun storedEntry(name: String, size: Long, checksum: Long) = ZipEntry(name).apply {

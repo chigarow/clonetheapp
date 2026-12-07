@@ -37,6 +37,7 @@ enum class ErrorCode(val message: String) {
     REBUILD_VALIDATION_FAILED("The rebuilt APK failed validation."),
     SIGNATURE_VERIFICATION_FAILED("The output signature failed verification."),
     EXPORT_ZIP32_LIMIT_EXCEEDED("The export exceeds ZIP32 limits."),
+    OUTPUT_WRITE_FAILED("The export could not be written."),
     INSUFFICIENT_STORAGE("There is insufficient storage."),
     TARGET_SDK_INSTALL_BLOCKED("The target SDK is blocked by install policy."),
     UPDATE_SIGNER_MISMATCH("The update signer differs. Uninstall the existing clone first."),
