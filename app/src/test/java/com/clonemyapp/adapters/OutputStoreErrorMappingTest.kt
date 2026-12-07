@@ -69,6 +69,7 @@ class OutputStoreErrorMappingTest {
     private fun doneVm(output: OutputStore): CloneViewModel {
         val vm = vm(output)
         vm.pickApkFile()
+        vm.onPickDelivered("content://setup")
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         assertTrue(vm.state is CloneState.Done)
         return vm
@@ -121,7 +122,9 @@ class OutputStoreErrorMappingTest {
 
             val vm = CloneViewModel(
                 saf = object : SafAdapter {
-                    override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) =
+                    override fun openApk() = Unit
+
+                    override fun onPicked(uri: Any?, onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) =
                         onPicked(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"))
                 },
                 installedApps = object : InstalledAppsAdapter {
@@ -147,6 +150,8 @@ class OutputStoreErrorMappingTest {
                 revoked.countDown()
             }
             vm.pickApkFile()
+            vm.onPickDelivered("content://setup")
+            awaitUntil(5000) { vm.state is CloneState.SourceReady }
             vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
             awaitUntil(5000) { vm.state is CloneState.Done }
             vm.keep() // runs on io; the store fires the callback from the io thread
@@ -169,7 +174,9 @@ class OutputStoreErrorMappingTest {
 
 private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
     saf = object : SafAdapter {
-        override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) =
+        override fun openApk() = Unit
+
+        override fun onPicked(uri: Any?, onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) =
             onPicked(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"))
     },
     installedApps = object : InstalledAppsAdapter {

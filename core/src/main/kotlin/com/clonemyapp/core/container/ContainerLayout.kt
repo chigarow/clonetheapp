@@ -10,8 +10,10 @@ import com.clonemyapp.core.error.ErrorCode.INVALID_TOC
 import com.clonemyapp.core.error.ErrorCode.OBB_UNSUPPORTED
 import com.clonemyapp.core.error.ErrorCode.UNSUPPORTED_CONTAINER_SCHEMA
 import com.clonemyapp.core.zip.RebuildLimits
+import com.clonemyapp.core.zip.StreamLimiter
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.zip.ZipFile
 
 /**
@@ -260,7 +262,8 @@ internal fun xapkMemberNames(json: ByteArray): List<String> {
 /**
  * One top-level apk with no root manifest: a wrapper zip around a single apk.
  * The inner manifest decides the kind - a declared split means flat layout,
- * a plain base means the wrapper itself was the apk's container.
+ * a plain base means the wrapper itself was the apk's container. Skipped inner
+ * entries drain under the reader's per-entry cap (council A2, round 3).
  */
 internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits = RebuildLimits()): ContainerKind = try {
     ZipFile(file).use { zip ->
@@ -274,6 +277,7 @@ internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits 
                         val doc = AxmlDocument.parse(readBounded(inner, MANIFEST_LIMIT, name))
                         return if (splitDeclared(doc)) ContainerKind.FLAT_APKS else ContainerKind.PLAIN_APK
                     }
+                    probeDrainBounded(inner, limits.maxEntryBytes, name)
                     current = inner.nextEntry
                 }
                 throw CloneException(INVALID_APK, member = name, detail = "no AndroidManifest.xml")
@@ -284,6 +288,18 @@ internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits 
     throw if (e.member == null) CloneException(e.code, name, e.detail) else e
 } catch (e: IOException) {
     throw CloneException(INVALID_APK, member = name, detail = e.message)
+}
+
+/** Per-entry capped drain for the probe (shares StreamLimiter's typed cap). */
+private fun probeDrainBounded(input: InputStream, capBytes: Long, member: String) {
+    val limiter = StreamLimiter(RebuildLimits(maxEntryBytes = capBytes))
+    limiter.beginEntry(member)
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        limiter.onBytes(count, member)
+    }
 }
 
 /** True when the manifest declares a split/splitName attribute: a config member, not the base. */

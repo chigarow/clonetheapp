@@ -140,4 +140,60 @@ class SourceIdentityTest {
             pkg(file, RebuildLimits(maxEntryBytes = 1L shl 20))
         }
     }
+
+    // --- Fix round 3, A1: drained inner entries are capped PER ENTRY (reader parity) ---
+
+    @Test
+    fun `reader-valid archive with cap-under intermediate entries passes pick mining`() {
+        val junk = ByteArray(300 * 1024)
+        val base = zip(
+            "gen-base.apk",
+            listOf(
+                "assets/junk1.bin" to junk,
+                "assets/junk2.bin" to junk,
+                "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
+            ),
+        )
+        val config = zip("gen-config.apk", listOf("AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg", split = "config.en")))
+        // Two 300 KiB entries: each under the 512 KiB per-entry cap, the member
+        // aggregate over it. Per-entry accounting (the reader's shape) accepts;
+        // the old whole-member aggregate rejected a cap-under pair.
+        val file = zip("Photos.apks", listOf("base.apk" to base.readBytes(), "config.en.apk" to config.readBytes()))
+        assertEquals("com.real.pkg", pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024)))
+    }
+
+    // --- Fix round 3, A2: the single-APK probe drain is capped too ---
+
+    @Test
+    fun `single apk probe with a huge first entry fails typed`() {
+        val junk = ByteArray(2 * 1024 * 1024)
+        val wrapper = zip(
+            "gen-base.apk",
+            listOf(
+                "assets/junk.bin" to junk,
+                "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
+                "classes.dex" to byteArrayOf(0x64, 0x65, 0x78),
+            ),
+        )
+        // Exactly one top-level apk and no root manifest: the probe path.
+        val file = zip("Photos.apks", listOf("base.apk" to wrapper.readBytes()))
+        expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED) {
+            pkg(file, RebuildLimits(maxEntryBytes = 1L shl 20))
+        }
+    }
+
+    @Test
+    fun `single apk probe passes a cap-under wrapper`() {
+        val junk = ByteArray(300 * 1024)
+        val wrapper = zip(
+            "gen-base.apk",
+            listOf(
+                "assets/junk.bin" to junk,
+                "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
+                "classes.dex" to byteArrayOf(0x64, 0x65, 0x78),
+            ),
+        )
+        val file = zip("Photos.apks", listOf("base.apk" to wrapper.readBytes()))
+        assertEquals("com.real.pkg", pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024)))
+    }
 }

@@ -31,7 +31,10 @@ class CloneViewModelTest {
     }
 
     private class FakeSaf : SafAdapter {
-        override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) = onPicked(summary)
+        override fun openApk() = Unit
+
+        override fun onPicked(uri: Any?, onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) =
+            onPicked(summary)
     }
 
     private class FakeInstalled : InstalledAppsAdapter {
@@ -82,14 +85,21 @@ class CloneViewModelTest {
         installAdapter = install,
         output = fakeOutput,
         runPipeline = runPipeline,
+        ioDispatcher = Dispatchers.Unconfined,
         scope = CoroutineScope(Dispatchers.Unconfined),
     )
+
+    /** Setup shorthand for the helper VMs: issue a pick and deliver it inline. */
+    private fun CloneViewModel.pickSource() {
+        pickApkFile()
+        onPickDelivered("content://setup")
+    }
 
     // --- FIX 1: pending install user action path ---
     @Test fun `pending user action holds install pending then completes to done`() {
         val fakeInstall = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(intentSender = null) }
         val vm = vm(install = fakeInstall)
-        vm.pickApkFile()
+        vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         val cloned = CloneArtifact.SingleApk(File("/fake/clones/com.foo2.apk"))
         assertEquals(CloneState.Done(cloned, null), vm.state)
@@ -104,7 +114,7 @@ class CloneViewModelTest {
     @Test fun `cancel mid run ignores stale success`() {
         val gate = CompletableDeferred<CloneArtifact>()
         val vm = vm { _, _ -> gate.await() }
-        vm.pickApkFile()
+        vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         assertTrue(vm.state is CloneState.Running || vm.state is CloneState.FormConfirmed)
         vm.cancel()
@@ -118,11 +128,11 @@ class CloneViewModelTest {
         val gate2 = CompletableDeferred<CloneArtifact>()
         var active: CompletableDeferred<CloneArtifact> = gate1
         val vm = vm { _, _ -> active.await() }
-        vm.pickApkFile()
+        vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // run 1, suspended on gate1
         vm.cancel()
         assertEquals(CloneState.Idle, vm.state)
-        vm.pickApkFile()
+        vm.pickSource()
         active = gate2
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // run 2, suspended on gate2
         assertTrue(vm.state !is CloneState.Done)
@@ -136,7 +146,7 @@ class CloneViewModelTest {
         val gate = CompletableDeferred<Unit>()
         var runs = 0
         val vm = vm { _, _ -> runs++; gate.await(); artifact }
-        vm.pickApkFile()
+        vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         assertEquals("second submit must not start another run", 1, runs)
@@ -175,9 +185,10 @@ class CloneViewModelTest {
             installAdapter = capturing,
             output = fakeOutput,
             runPipeline = instantRun,
+            ioDispatcher = Dispatchers.Unconfined,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
-        vm.pickApkFile() // installed set contains com.foo (the ORIGINAL package, not the clone)
+        vm.pickSource() // installed set contains com.foo (the ORIGINAL package, not the clone)
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.install()
         assertEquals("fresh clone package installs fresh", InstallIntent.FreshInstall, seenIntent)
@@ -203,9 +214,10 @@ class CloneViewModelTest {
             installAdapter = capturing,
             output = fakeOutput,
             runPipeline = instantRun,
+            ioDispatcher = Dispatchers.Unconfined,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
-        vm.pickApkFile()
+        vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.install()
         assertEquals("reinstalling over the live clone is an update", InstallIntent.Update, seenIntent)
@@ -222,7 +234,7 @@ class CloneViewModelTest {
             }
         }
         val vm = vm(install = abandonable)
-        vm.pickApkFile()
+        vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.install()
         vm.cancel()
@@ -235,7 +247,7 @@ class CloneViewModelTest {
             outcome = InstallOutcome.PendingUserAction(intentSender = null)
         }
         val vm = vm(install = fakeInstall)
-        vm.pickApkFile()
+        vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.install()
         val cloned = CloneArtifact.SingleApk(File("/fake/clones/com.foo2.apk"))
@@ -248,6 +260,115 @@ class CloneViewModelTest {
     }
 
     // --- Council round (task 14): B3 output-folder affordance + B1 typed pick failure ---
+
+    // --- Fix round 3, A3: pick generations guard deliveries; A4: staged bind orders before SourceReady ---
+
+    /** Manual-flush dispatcher: deliveries queue; tests flush to force interleavings. */
+    private class QueuingDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
+        val queue = ArrayDeque<Runnable>()
+        val flushed = mutableListOf<Runnable>()
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+            queue += block
+        }
+
+        fun flushAll() {
+            while (queue.isNotEmpty()) {
+                val r = queue.removeFirst()
+                flushed += r
+                r.run()
+            }
+        }
+    }
+
+    /** New-shape fake: stateless pick launch, delivery carries the heavy work result per uri. */
+    private class UriFakeSaf(private val summaryFor: (String) -> SourceSummary) : SafAdapter {
+        val deliveries = mutableListOf<String>()
+
+        override fun openApk() = Unit
+
+        override fun onPicked(uri: Any?, onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) {
+            val token = uri as? String ?: return onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "pick", detail = "no uri"))
+            deliveries += token
+            if (token == "cancel") onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "cancel", detail = "canceled"))
+            else onPicked(summaryFor(token))
+        }
+    }
+
+    @Test fun `stale queued delivery must not land after a newer pick`() {
+        val dispatcher = QueuingDispatcher()
+        val saf = UriFakeSaf(summaryFor = { token -> SourceSummary("com.$token", "Label", resolvedLabel = "Label") })
+        val states = mutableListOf<CloneState>()
+        val vm = CloneViewModel(
+            saf = saf,
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = dispatcher,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        vm.onUpdate = { states += vm.state }
+        vm.pickApkFile() // pick 1
+        vm.onPickDelivered("stale") // result 1 queued (gen 1)
+        vm.pickApkFile() // pick 2 supersedes
+        vm.onPickDelivered("fresh") // result 2 queued (gen 2)
+        dispatcher.flushAll()
+        val readyStates = states.filterIsInstance<CloneState.SourceReady>()
+        assertTrue(
+            "exactly one SourceReady may render; stale deliveries must not land: $readyStates",
+            readyStates.size == 1 && readyStates.single().summary.originalPackage == "com.fresh",
+        )
+        assertEquals(
+            CloneState.SourceReady(SourceSummary("com.fresh", "Label", resolvedLabel = "Label"), "com.fresh2", "Label 2"),
+            vm.state,
+        )
+    }
+
+    @Test fun `cancel then repick keeps the newer pick deliverable`() {
+        val dispatcher = QueuingDispatcher()
+        val saf = UriFakeSaf(summaryFor = { token -> SourceSummary("com.$token", "Label", resolvedLabel = "Label") })
+        val vm = CloneViewModel(
+            saf = saf,
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = dispatcher,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        vm.pickApkFile()
+        vm.onPickDelivered("cancel") // old cancellation
+        vm.pickApkFile() // newer pick issues
+        vm.onPickDelivered("fresh") // newer pick's result
+        dispatcher.flushAll()
+        assertEquals(
+            "the newer pick's delivery must land despite the queued cancellation",
+            CloneState.SourceReady(SourceSummary("com.fresh", "Label", resolvedLabel = "Label"), "com.fresh2", "Label 2"),
+            vm.state,
+        )
+    }
+
+    @Test fun `sourceready renders only after the staged bind landed`() {
+        val dispatcher = QueuingDispatcher()
+        val saf = UriFakeSaf(summaryFor = { SourceSummary("com.fresh", "Label", resolvedLabel = "Label") })
+        val vm = CloneViewModel(
+            saf = saf,
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = dispatcher,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        var bindLanded = false
+        var boundAtReady = false
+        vm.onFilePicked = { bindLanded = true }
+        vm.onUpdate = { if (vm.state is CloneState.SourceReady) boundAtReady = boundAtReady || bindLanded }
+        vm.pickApkFile()
+        vm.onPickDelivered("fresh")
+        dispatcher.flushAll()
+        assertTrue("the staged bind must complete before SourceReady renders", boundAtReady)
+    }
 
     @Test fun `output folder pick delegates to the store`() {
         var chosen = false
@@ -272,7 +393,9 @@ class CloneViewModelTest {
 
     @Test fun `typed saf pick failure lands as a failed state`() {
         val failing = object : SafAdapter {
-            override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) {
+            override fun openApk() = Unit
+
+            override fun onPicked(uri: Any?, onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) {
                 onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "Photos.apks", detail = "no manifest"))
             }
         }
@@ -282,9 +405,11 @@ class CloneViewModelTest {
             installAdapter = FakeInstall(),
             output = fakeOutput,
             runPipeline = instantRun,
+            ioDispatcher = Dispatchers.Unconfined,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
         vm.pickApkFile()
+        vm.onPickDelivered("content://Photos.apks")
         assertEquals(CloneState.Failed(ErrorCode.INPUT_UNREADABLE, "Photos.apks"), vm.state)
     }
 
@@ -298,18 +423,15 @@ class CloneViewModelTest {
         }
     }
 
-    /** Deferring fake: openApk only registers; onPicked(uri) delivers later. */
+    /** Deferring fake: openApk does nothing; the delivery carries the summary. */
     private class DeferringSaf : SafAdapter {
         var delivered = 0
-        private var pending: ((SourceSummary) -> Unit)? = null
 
-        override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) {
-            pending = onPicked
-        }
+        override fun openApk() = Unit
 
-        override fun onPicked(uri: Any?) {
+        override fun onPicked(uri: Any?, onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) {
             delivered += 1
-            pending?.invoke(summary)
+            onPicked(summary)
         }
     }
 

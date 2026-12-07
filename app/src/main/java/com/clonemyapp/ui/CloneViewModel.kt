@@ -60,25 +60,42 @@ class CloneViewModel(
 
     fun listInstalled(): List<AppEntry> = installedApps.listInstalled()
 
+    /**
+     * Pick generations (fix round 3, A3): a queued delivery from an older pick
+     * must never land after a newer pick was issued. Callbacks are created at
+     * DELIVERY time with the generation captured then (main-serialized in
+     * onActivityResult, before any newer openApk can run), and each callback
+     * re-checks the generation before dispatching.
+     */
+    @Volatile private var pickGeneration = 0L
+
     fun pickApkFile() {
-        saf.openApk(
-            { summary ->
-                dispatch(CloneEvent.FilePicked(summary, installedPackages()))
-                onFilePicked?.invoke()
-            },
-            // Council B1: staging/identity failures are typed at the pick, not silent.
-            { e -> dispatch(CloneEvent.Failure(e.code, e.member)) },
-        )
+        pickGeneration += 1
+        saf.openApk()
     }
 
     /**
      * Launcher result for the SAF pick (fix round 2, F2): staging + manifest
      * mining run HERE on [ioDispatcher] (same shape as keep), never on the
      * main thread inside onActivityResult; typed failures surface through the
-     * adapter's onError and land as a machine Failure in Idle.
+     * delivery's onError and land as a machine Failure in Idle.
      */
     fun onPickDelivered(uri: Any?) {
-        scope.launch(ioDispatcher) { saf.onPicked(uri) }
+        // A cancellation carries nothing; dropping it here cannot invalidate a
+        // newer pick's in-flight delivery (A3).
+        if (uri == null) return
+        val gen = pickGeneration
+        scope.launch(ioDispatcher) {
+            saf.onPicked(
+                uri,
+                onPicked = { summary ->
+                    if (pickGeneration != gen) return@onPicked // stale delivery
+                    onFilePicked?.invoke() // A4: staged bind lands FIRST; only then SourceReady renders
+                    dispatch(CloneEvent.FilePicked(summary, installedPackages()))
+                },
+                onError = { e -> if (pickGeneration == gen) dispatch(CloneEvent.Failure(e.code, e.member)) },
+            )
+        }
     }
 
     /** Council B3: first-use output-folder affordance (Sources overflow). */

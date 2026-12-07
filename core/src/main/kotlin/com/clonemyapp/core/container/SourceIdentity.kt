@@ -69,13 +69,12 @@ fun containerManifestPackage(
 
 /**
  * Scans the named member for its manifest WITHOUT extracting: streams the
- * member, skipping every preceding inner entry but only counting bytes against
- * the per-entry limiter cap (F2a), so a huge junk entry fails typed instead of
- * draining unbounded.
+ * member, skipping every preceding inner entry with the READER's per-entry cap
+ * (council A1, round 3): a fresh limiter per skipped entry, so any archive the
+ * reader accepts passes pick mining, while a huge single entry fails typed
+ * mid-inflate. The manifest bytes themselves stay bounded by MANIFEST_LIMIT.
  */
 private fun memberManifestPackage(zip: ZipFile, entry: java.util.zip.ZipEntry, member: String, limits: RebuildLimits): String {
-    val limiter = StreamLimiter(RebuildLimits(maxEntryBytes = limits.maxEntryBytes))
-    limiter.beginEntry(member)
     zip.getInputStream(entry).use { outer ->
         ZipInputStream(outer).use { inner ->
             var current = inner.nextEntry
@@ -83,17 +82,23 @@ private fun memberManifestPackage(zip: ZipFile, entry: java.util.zip.ZipEntry, m
                 if (current.name == "AndroidManifest.xml") {
                     return manifestPackage(inner, member)
                 }
-                // Skip the entry's bytes through the limiter, not a blind skip().
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val count = inner.read(buffer)
-                    if (count < 0) break
-                    limiter.onBytes(count, member)
-                }
+                drainBounded(inner, limits.maxEntryBytes, member)
                 current = inner.nextEntry
             }
             throw CloneException(ErrorCode.INVALID_APK, member = member, detail = "no AndroidManifest.xml")
         }
+    }
+}
+
+/** Reads [input] to its end against a per-entry [capBytes], failing typed mid-inflate (A1/A2). */
+private fun drainBounded(input: InputStream, capBytes: Long, member: String) {
+    val limiter = StreamLimiter(RebuildLimits(maxEntryBytes = capBytes))
+    limiter.beginEntry(member)
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        limiter.onBytes(count, member)
     }
 }
 
