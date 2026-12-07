@@ -110,6 +110,30 @@ class ApksWriterTest {
         assertFalse(temp.root.list()!!.any { it.endsWith(".tmp") })
     }
 
+    @Test fun `access denial never classifies as storage exhaustion regardless of path`() {
+        val writer = ApksWriter()
+        val denied = writer.outputFailure(
+            java.nio.file.AccessDeniedException("/tmp/workspace/export.apks", null, null), "export.apks")
+        assertEquals(ErrorCode.OUTPUT_WRITE_FAILED, denied.code)
+        assertEquals("export.apks", denied.member)
+        val reasonDenied = writer.outputFailure(
+            java.nio.file.FileSystemException("/tmp/workspace/export.apks", null, "Permission denied"), "export.apks")
+        assertEquals(ErrorCode.OUTPUT_WRITE_FAILED, reasonDenied.code)
+    }
+
+    @Test fun `close failures keep input unreadable attribution with the member name`() {
+        val failure = assertThrows(CloneException::class.java) {
+            ApksWriter().pump("base.apk", object : java.io.InputStream() {
+                override fun read(): Int = -1
+                override fun close() {
+                    throw java.io.IOException("close failure")
+                }
+            }) { _, _ -> }
+        }
+        assertEquals(ErrorCode.INPUT_UNREADABLE, failure.code)
+        assertEquals("base.apk", failure.member)
+    }
+
     @Test fun `metadata parses with all five fields and escaped text`() {
         val metadata = CloneMeta("original\"\\\n", Long.MAX_VALUE, "clone\t\u0000", "key-é-😀", 9876543210)
         val out = File(temp.root, "clone.apks")

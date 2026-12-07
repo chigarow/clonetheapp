@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.AccessDeniedException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -101,22 +102,29 @@ class ApksWriter(
 
     /**
      * The single translated member-read path shared by both passes. Open and read
-     * failures become INPUT_UNREADABLE with the archive member's name; limit errors
-     * thrown by [onChunk] pass through untouched.
+     * failures become INPUT_UNREADABLE with the archive member's name, close failures
+     * likewise (they belong to the member, never the output); limit errors thrown by
+     * [onChunk] and output-side write failures pass through for output classification.
      */
     internal fun pump(name: String, source: InputStream, onChunk: (ByteArray, Int) -> Unit): Long {
         val buffer = ByteArray(64 * 1024)
         var total = 0L
-        source.use { input ->
+        try {
             while (true) {
                 val count = try {
-                    input.read(buffer)
+                    source.read(buffer)
                 } catch (e: IOException) {
                     throw CloneException(INPUT_UNREADABLE, name, "${e.javaClass.simpleName} reading $name: ${e.message}")
                 }
-                if (count < 0) return total
+                if (count < 0) break
                 onChunk(buffer, count)
                 total += count
+            }
+        } finally {
+            try {
+                source.close()
+            } catch (e: IOException) {
+                throw CloneException(INPUT_UNREADABLE, name, "${e.javaClass.simpleName} closing $name: ${e.message}")
             }
         }
         return total
@@ -132,17 +140,19 @@ class ApksWriter(
 
     /** ENOSPC/EDQUOT map to INSUFFICIENT_STORAGE; every other output failure is OUTPUT_WRITE_FAILED. */
     internal fun outputFailure(e: IOException, target: String): CloneException =
-        if (storageExhausted(e))
-            CloneException(INSUFFICIENT_STORAGE, outName(target), "${e.javaClass.simpleName}: ${e.message}")
-        else
+        if (e is AccessDeniedException || !storageExhausted(e))
             CloneException(OUTPUT_WRITE_FAILED, outName(target), "${e.javaClass.simpleName} writing $target: ${e.message}")
+        else
+            CloneException(INSUFFICIENT_STORAGE, outName(target), "${e.javaClass.simpleName}: ${e.message}")
 
     private fun outName(target: String) = File(target).name
 
     private fun storageExhausted(e: IOException): Boolean {
-        val reason = ((e as? FileSystemException)?.reason ?: e.message).orEmpty().lowercase(Locale.US)
+        // The reason string alone decides: file paths and outer messages may carry
+        // "space"/"quota" without any storage problem.
         // ponytail: strerror matching ("No space left on device", "Disk quota exceeded")
-        // because java.io does not expose errno; revisit if a JDK ever surfaces it.
+        // because java.nio does not expose errno; revisit if a JDK ever surfaces it.
+        val reason = (e as? FileSystemException)?.reason?.lowercase(Locale.US) ?: return false
         return "space" in reason || "quota" in reason
     }
 
