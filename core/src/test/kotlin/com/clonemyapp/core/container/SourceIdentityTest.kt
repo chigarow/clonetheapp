@@ -1,9 +1,11 @@
 package com.clonemyapp.core.container
 
+import com.clonemyapp.core.error.CloneException
 import com.clonemyapp.core.error.ErrorCode
 import com.clonemyapp.core.zip.RebuildLimits
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -146,24 +148,44 @@ class SourceIdentityTest {
     @Test
     fun `reader-valid archive with cap-under intermediate entries passes pick mining`() {
         val junk = ByteArray(300 * 1024)
-        val base = zip(
-            "gen-base.apk",
+        // A1 (round 4): members are SIGNED with the shared fixture key, so the
+        // reader's validation path (signature verification included) genuinely
+        // accepts the archive; unsigned fixtures proved nothing about parity.
+        val base = signedApk(
+            File(temp.root, "gen-base.apk"),
             listOf(
                 "assets/junk1.bin" to junk,
                 "assets/junk2.bin" to junk,
                 "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
             ),
         )
-        val config = zip("gen-config.apk", listOf("AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg", split = "config.en")))
+        val config = signedApk(
+            File(temp.root, "gen-config.apk"),
+            listOf("AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg", split = "config.en")),
+        )
         // Two 300 KiB entries: each under the 512 KiB per-entry cap, the member
         // aggregate over it. Per-entry accounting (the reader's shape) accepts;
         // the old whole-member aggregate rejected a cap-under pair.
         val file = zip("Photos.apks", listOf("base.apk" to base.readBytes(), "config.en.apk" to config.readBytes()))
+        // Prove reader-valid on the same bytes before parity matters.
+        val set = ContainerReader().open(ApkSource.FileSource(file), temp.newFolder(), device)
+        assertEquals(ContainerKind.FLAT_APKS, set.kind)
+        assertTrue(set.facts.all { it.packageName == "com.real.pkg" })
         assertEquals("com.real.pkg", pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024)))
     }
 
-    // --- Fix round 3, A2: the single-APK probe drain is capped too ---
+    // --- Fix round 3, A2 (honed in round 4): the single-APK probe drain is capped ---
 
+    /**
+     * ponytail: ISOLATION CEILING — the probe and the miner walk the SAME
+     * member bytes with the SAME [RebuildLimits] cap, so no fixture can make
+     * the probe abort where the miner does not (removal of the probe cap is
+     * masked by the miner's identical drain of identical data). Upgrade path:
+     * give planLayout's probe its own cap knob (distinct from the member-drain
+     * cap) and assert the failure carries the probe's knob — until a real
+     * false-pass shows up, this test pins the typed abort and proves its
+     * limiter origin instead.
+     */
     @Test
     fun `single apk probe with a huge first entry fails typed`() {
         val junk = ByteArray(2 * 1024 * 1024)
@@ -177,9 +199,14 @@ class SourceIdentityTest {
         )
         // Exactly one top-level apk and no root manifest: the probe path.
         val file = zip("Photos.apks", listOf("base.apk" to wrapper.readBytes()))
-        expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED) {
-            pkg(file, RebuildLimits(maxEntryBytes = 1L shl 20))
-        }
+        // Counter-assertion: the abort surfaces from a BOUNDED DRAIN (the
+        // limiter's per-entry message), not from some unrelated typed path.
+        val e = runCatching { pkg(file, RebuildLimits(maxEntryBytes = 1L shl 20)) }.exceptionOrNull()
+        assertTrue("typed limit failure expected", e is CloneException && e.code == ErrorCode.ARCHIVE_LIMIT_EXCEEDED)
+        assertTrue(
+            "abort must come from the bounded drain (limiter per-entry cap), got: ${(e as CloneException).detail}",
+            e.detail.orEmpty().contains("per-entry limit"),
+        )
     }
 
     @Test

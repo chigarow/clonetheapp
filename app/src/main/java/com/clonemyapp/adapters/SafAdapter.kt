@@ -15,33 +15,34 @@ import java.io.File
 import java.io.IOException
 
 /**
- * SAF file-pick seam (round 3, A3): stateless for picks. [openApk] only
- * launches the picker; [onPicked] is the heavy delivery (staging + mining)
- * whose result lands through the callbacks the VM supplies AT DELIVERY TIME.
- * The adapter holds no pick state, so a stale cancellation can never clear a
- * newer pick's callbacks.
+ * SAF file-pick seam (round 3, A3; round 4, A3): stateless for picks — no
+ * shared pending, no shared staged file. [openApk] only launches the picker;
+ * [onPicked] is the heavy delivery (staging + mining) whose outcome carries
+ * the summary AND the staged file together ([PickDelivery]), so overlapping
+ * deliveries can never cross-bind. Exactly one callback fires per delivery.
+ * The uri is platform-opaque (`Any?`) so the seam stays unit-testable; the
+ * real adapter casts.
  */
 interface SafAdapter {
     /** Launches the system pick (fix round 3, A3: launch only, no callbacks). */
     fun openApk()
 
-    /**
-     * Heavy delivery for the launcher result (fix round 2, F2): runs wherever
-     * the shell schedules it; exactly one callback fires per call. The uri is
-     * platform-opaque (`Any?`) so the seam stays unit-testable without
-     * android.jar stubs; the real adapter casts.
-     */
-    fun onPicked(uri: Any?, onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit)
+    /** Heavy delivery for the launcher result (staging + mining); runs wherever the shell schedules it. */
+    fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit)
 }
 
+/** Outcome of one pick delivery: the mined summary and the file the pipeline consumes. */
+data class PickDelivery(val summary: SourceSummary, val stagedFile: java.io.File)
+
 /**
- * Real SAF pick (round 3, A3): ACTION_OPEN_DOCUMENT; the chosen document is
- * staged into cacheDir/picks (the pipeline streams from it later), and the
- * summary carries the TRUE manifest package (council B1: the file name is only
- * the label fallback). Stateless between openApk and onPicked: callbacks are
- * supplied per delivery, so a stale cancellation cannot invalidate a newer
- * pick. Staging/mining failures are typed INPUT_UNREADABLE through the
- * delivery's onError — no filename-identity fallback.
+ * Real SAF pick (round 3, A3; round 4, A3): ACTION_OPEN_DOCUMENT; the chosen
+ * document is staged into cacheDir/picks (the pipeline streams from it later),
+ * and the summary carries the TRUE manifest package (council B1: the file name
+ * is only the label fallback). Stateless between openApk and onPicked: no
+ * pending callbacks, no shared staged-file field — the delivery result carries
+ * its own file ([PickDelivery]), so overlapping deliveries never cross-bind.
+ * Staging/mining failures are typed INPUT_UNREADABLE through the delivery's
+ * onError — no filename-identity fallback.
  */
 class SafSourceAdapter(
     private val activity: Activity,
@@ -49,10 +50,6 @@ class SafSourceAdapter(
     private val limits: RebuildLimits = RebuildLimits(),
 ) : SafAdapter {
     private val picksDir = File(activity.cacheDir, "picks")
-
-    /** The staged pick the pipeline consumes; null until a file was picked this session. */
-    var lastPicked: File? = null
-        private set
 
     override fun openApk() {
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -67,7 +64,7 @@ class SafSourceAdapter(
     }
 
     /** Heavy delivery (staging + mining) for the launcher result; callbacks fire on completion. */
-    override fun onPicked(uri: Any?, onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) {
+    override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
         val picked = uri as? Uri
         if (picked == null) {
             onError(CloneException(INPUT_UNREADABLE, member = "pick", detail = "no document"))
@@ -91,14 +88,13 @@ class SafSourceAdapter(
             onError(e)
             return
         }
-        lastPicked = staged
         val pkg = try {
             containerManifestPackage(staged, device, limits)
         } catch (e: CloneException) {
             onError(e)
             return
         }
-        onPicked(SourceSummary(pkg, staged.nameWithoutExtension, resolvedLabel = null))
+        onPicked(PickDelivery(SourceSummary(pkg, staged.nameWithoutExtension, resolvedLabel = null), staged))
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {

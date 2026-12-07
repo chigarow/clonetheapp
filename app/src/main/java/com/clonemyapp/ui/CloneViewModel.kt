@@ -43,8 +43,12 @@ class CloneViewModel(
     /** Invoked on the main dispatcher when the persisted store tree is revoked or mirror fails. */
     var onOutputRevoked: ((CloneException) -> Unit)? = null
 
-    /** Invoked after a file pick lands (fix round 2, F2): lets the shell bind the staged artifact. */
-    var onFilePicked: (() -> Unit)? = null
+    /**
+     * Invoked on the main dispatcher after a staged pick lands, BEFORE the
+     * SourceReady render (round 2 F2 / round 4 A3+4): the shell binds the
+     * DELIVERED staged file — no shared adapter state is read.
+     */
+    var onFilePicked: ((java.io.File) -> Unit)? = null
 
     init {
         // The store may fire the revoke callback from any thread (keep runs on
@@ -75,25 +79,31 @@ class CloneViewModel(
     }
 
     /**
-     * Launcher result for the SAF pick (fix round 2, F2): staging + manifest
-     * mining run HERE on [ioDispatcher] (same shape as keep), never on the
-     * main thread inside onActivityResult; typed failures surface through the
-     * delivery's onError and land as a machine Failure in Idle.
+     * Launcher result for the SAF pick (round 2, F2; round 4, A3): IO runs
+     * ONLY the staging + manifest mining; the outcome hops back to the VM's
+     * main dispatcher ([scope]), where the generation check + staged bind +
+     * dispatch are ATOMIC with new picks, which also stamp on main — the
+     * round-3 check-on-IO had a TOCTOU window against main-thread stamping.
+     * Typed failures land as a machine Failure in Idle.
      */
     fun onPickDelivered(uri: Any?) {
         // A cancellation carries nothing; dropping it here cannot invalidate a
-        // newer pick's in-flight delivery (A3).
+        // newer pick's in-flight delivery.
         if (uri == null) return
         val gen = pickGeneration
         scope.launch(ioDispatcher) {
             saf.onPicked(
                 uri,
-                onPicked = { summary ->
-                    if (pickGeneration != gen) return@onPicked // stale delivery
-                    onFilePicked?.invoke() // A4: staged bind lands FIRST; only then SourceReady renders
-                    dispatch(CloneEvent.FilePicked(summary, installedPackages()))
+                onPicked = { delivery ->
+                    scope.launch {
+                        if (pickGeneration != gen) return@launch // superseded by a newer pick
+                        onFilePicked?.invoke(delivery.stagedFile) // A4: staged bind FIRST
+                        dispatch(CloneEvent.FilePicked(delivery.summary, installedPackages()))
+                    }
                 },
-                onError = { e -> if (pickGeneration == gen) dispatch(CloneEvent.Failure(e.code, e.member)) },
+                onError = { e ->
+                    scope.launch { if (pickGeneration == gen) dispatch(CloneEvent.Failure(e.code, e.member)) }
+                },
             )
         }
     }

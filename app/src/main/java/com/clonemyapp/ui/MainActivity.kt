@@ -116,12 +116,10 @@ class MainActivity : Activity() {
         vm.onUpdate = { runOnUiThread { render() } }
         // The VM marshals this to main; the store fires it from the io worker.
         vm.onOutputRevoked = { AndroidOutputStore.revokedPrompt(this, output) }
-        // F2 (round 2): the staged pick now lands from the VM's io worker; bind it for the pipeline.
-        vm.onFilePicked = {
-            realSaf.lastPicked?.let { staged ->
-                pipelineSource = ApkSource.FileSource(staged)
-                pipelineInstalledPkg = null
-            }
+        // Round 2, F2 + round 4, A3: the delivered pick binds ITS OWN staged file; no shared adapter state.
+        vm.onFilePicked = { staged ->
+            pipelineSource = ApkSource.FileSource(staged)
+            pipelineInstalledPkg = null
         }
         render()
     }
