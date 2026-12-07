@@ -469,10 +469,16 @@ class ClonePipelineTest {
     fun `alignment re-read rejects a large archive whose EOCD signature is absent`() {
         val crafted = File(temp.root, "no-eocd-large.apk")
         ZipOutputStream(FileOutputStream(crafted)).use { out ->
-            // Entry data pushes the file past the 65557-byte EOCD scan window, so the
-            // scan terminates at a non-negative floor instead of running off the file.
-            out.putNextEntry(ZipEntry("a")); out.write(ByteArray(70_000)); out.closeEntry()
+            // STORED so the raw payload reaches the archive uncompressed: a DEFLATED
+            // zero-filled entry would compress far below the EOCD scan window.
+            val filler = ZipEntry("a").apply {
+                method = ZipEntry.STORED
+                size = 70_000L
+                crc = CRC32().apply { update(ByteArray(70_000)) }.value
+            }
+            out.putNextEntry(filler); out.write(ByteArray(70_000)); out.closeEntry()
         }
+        assertTrue("archive must exceed the EOCD scan window", crafted.length() > 65_557)
         val bytes = crafted.readBytes()
         val eocd = bytes.size - 22
         for (shift in 0 until 4) bytes[eocd + shift] = 0x00.toByte() // destroy the signature magic
