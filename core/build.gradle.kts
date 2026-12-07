@@ -18,6 +18,8 @@ tasks.register("probeClasspath") {
 // Host oracle helpers (plan Task 10): independent verification with ANDROID build-tools.
 private class Proc(val code: Int, val text: String)
 
+private class AttrRec(val element: String, val attribute: String, val line: String)
+
 private fun ByteArray.indexOfBytes(pattern: ByteArray, from: Int = 0): Int {
     for (i in from..size - pattern.size) {
         var j = 0
@@ -91,15 +93,15 @@ tasks.register("verifyClonesWithHostTools") {
             "-storepass", "oraclekey", "-keypass", "oraclekey", "-validity", "36500")
         val signed = mutableMapOf<String, File>()
         for (name in patchNames) {
-            val aligned = File(work, name)
-            mustPass("zipalign -f -P 16 4 $name", zipalign.absolutePath, "-f", "-P", "16", "4",
-                File(outputs, name).absolutePath, aligned.absolutePath)
+            // Fix round 1: no re-align copy. The T4 fixture bytes are signed AS-IS;
+            // apksigner preserves input alignment, so zipalign -c below verifies the
+            // FIXTURE's alignment preserved through signing.
             val out = File(work, name.removeSuffix(".apk") + "-signed.apk")
-            mustPass("apksigner sign $name", apksigner.absolutePath, "sign", "--ks", keystore.absolutePath,
+            mustPass("apksigner sign $name (fixture as-is)", apksigner.absolutePath, "sign", "--ks", keystore.absolutePath,
                 "--ks-key-alias", "oracle", "--ks-pass", "pass:oraclekey", "--min-sdk-version", "26",
-                "--out", out.absolutePath, aligned.absolutePath)
+                "--out", out.absolutePath, File(outputs, name).absolutePath)
             mustPass("apksigner verify --print-certs $name", apksigner.absolutePath, "verify", "--print-certs", out.absolutePath)
-            mustPass("zipalign -c -P 16 4 $name", zipalign.absolutePath, "-c", "-P", "16", "4", out.absolutePath)
+            mustPass("zipalign -c -P 16 4 $name (fixture alignment preserved through signing)", zipalign.absolutePath, "-c", "-P", "16", "4", out.absolutePath)
             signed[name] = out
         }
         // BAD CONTROL (signatures): flip one byte in the signing block of a signed copy,
@@ -119,15 +121,16 @@ tasks.register("verifyClonesWithHostTools") {
         tampered.writeBytes(bytes)
         println("tamper: flipped byte ${blockStart.toInt()} (first pair length field, pairs region [${blockStart}..${magicPos - 24}))")
         mustReject("apksigner verify rejects tampered copy", apksigner.absolutePath, "verify", "--print-certs", tampered.absolutePath)
-        // BAD CONTROL (alignment): rewrite resources.arsc first as STORED with a 1-byte extra
-        // field so its data offset is 30+14+1 = 45, %4 != 0; zipalign must reject.
+        // BAD CONTROL (alignment): rewrite resources.arsc first as STORED with a VALID minimal
+        // extra field (2-byte ID 0x0000 + 2-byte size 0x0001 + 1 pad byte) so its data offset
+        // is 30+14+5 = 49, %4 != 0; rejection cause is provably alignment, not a malformed header.
         val misaligned = File(work, "misaligned-signed.apk")
         ZipFile(original).use { zip ->
             ZipOutputStream(misaligned.outputStream()).use { out ->
                 val entries = zip.entries().asSequence().toList()
                 val arsc = entries.single { it.name == "resources.arsc" }
                 out.putNextEntry(ZipEntry("resources.arsc").apply {
-                    method = ZipEntry.STORED; size = arsc.size; crc = arsc.crc; setExtra(byteArrayOf(0))
+                    method = ZipEntry.STORED; size = arsc.size; crc = arsc.crc; setExtra(byteArrayOf(0, 0, 1, 0, 0))
                 })
                 zip.getInputStream(arsc).use { it.copyTo(out) }
                 out.closeEntry()
@@ -143,30 +146,71 @@ tasks.register("verifyClonesWithHostTools") {
             }
         }
         mustReject("zipalign -c -P 16 4 rejects misaligned copy", zipalign.absolutePath, "-c", "-P", "16", "4", misaligned.absolutePath)
-        // Patch diff: every expected edit's after-value must appear on an attribute line of the dump.
-        fun missingEdits(dump: String, edits: List<Map<String, Any>>): List<String> =
-            edits.filter { e ->
-                dump.lineSequence().none { it.contains(e["attribute"] as String) && it.contains("\"${e["after"]}\"") }
-            }.map { "${it["element"]}/${it["attribute"]} -> ${it["after"]}" }
+        // Fix round 1: element-aware FULL-SET patch diff. aapt2 xmltree output: E: lines
+        // scope the following indented A: attribute lines. For EVERY edit record, (a) the
+        // edit must exist AT the named element with the named attribute and quoted after
+        // value, and (b) the before value must be absent from EVERY element. An empty edit
+        // set is itself a violation, so a weakened subset diff cannot pass silently.
+        fun parseDump(dump: String): List<AttrRec> {
+            val records = mutableListOf<AttrRec>()
+            var element: String? = null
+            for (raw in dump.lineSequence()) {
+                val line = raw.trim()
+                when {
+                    line.startsWith("E: ") -> element = line.removePrefix("E: ").substringBefore(" (")
+                    line.startsWith("A: ") && element != null -> {
+                        val name = line.removePrefix("A: ").substringBefore('(').substringBefore('=').substringAfterLast('/')
+                        records.add(AttrRec(element, name, line))
+                    }
+                }
+            }
+            return records
+        }
+        fun diffViolations(records: List<AttrRec>, edits: List<Map<String, Any>>): List<String> {
+            if (edits.isEmpty()) return listOf("no edit records: full-set diff weakened")
+            val violations = mutableListOf<String>()
+            for (e in edits) {
+                val element = e["element"] as String
+                val attribute = e["attribute"] as String
+                val after = e["after"] as String
+                val before = e["before"]
+                if (records.none { it.element == element && it.attribute == attribute && it.line.contains("\"$after\"") })
+                    violations.add("$element/$attribute missing after=$after")
+                if (before != null && records.any { it.line.contains("\"$before\"") })
+                    violations.add("$element/$attribute before=$before still present")
+            }
+            return violations
+        }
         val artifacts = jsonList(jsonMap(JsonSlurper().parse(File(outputs, "expected-edits.json")))["artifacts"])
         for (name in patchNames) {
             val entry = artifacts.singleOrNull { it["apk"] == name } ?: throw GradleException("expected-edits.json lacks an entry for $name")
             val edits = jsonList(entry["edits"])
-            val dump = mustPass("aapt2 dump xmltree $name", aapt2.absolutePath, "dump", "xmltree",
-                File(outputs, name).absolutePath, "--file", "AndroidManifest.xml").text
-            val missing = missingEdits(dump, edits)
-            if (missing.isNotEmpty()) throw GradleException("patch-diff FAILED for $name, missing: $missing")
-            println("PASS patch-diff $name (${edits.size} edits)")
+            val records = parseDump(mustPass("aapt2 dump xmltree $name", aapt2.absolutePath, "dump", "xmltree",
+                File(outputs, name).absolutePath, "--file", "AndroidManifest.xml").text)
+            val violations = diffViolations(records, edits)
+            if (violations.isNotEmpty()) throw GradleException("patch-diff FAILED for $name: ${violations.joinToString("; ")}")
+            println("PASS element-aware patch-diff $name (${edits.size} edits at their elements)")
         }
         // BAD CONTROL (patch-diff): the unpatched golden must fail the same diff.
         val golden = rootProject.file("core/src/test/resources/golden/golden.apk")
         if (!golden.isFile) throw GradleException("bad control unavailable: missing ${golden.absolutePath}")
-        val goldenDump = mustPass("aapt2 dump xmltree unpatched golden", aapt2.absolutePath, "dump", "xmltree",
-            golden.absolutePath, "--file", "AndroidManifest.xml").text
+        val goldenRecords = parseDump(mustPass("aapt2 dump xmltree unpatched golden", aapt2.absolutePath, "dump", "xmltree",
+            golden.absolutePath, "--file", "AndroidManifest.xml").text)
         val goldenEntry = artifacts.single { it["apk"] == "patched-golden.apk" }
-        if (missingEdits(goldenDump, jsonList(goldenEntry["edits"])).isEmpty())
+        if (diffViolations(goldenRecords, jsonList(goldenEntry["edits"])).isEmpty())
             throw GradleException("BAD CONTROL unpatched golden passed the patch-diff, rejection not proven")
         println("PASS patch-diff rejects unpatched golden")
+        // BAD CONTROL (fix round 1, misplaced edit): the fixture test moves ONLY the label
+        // edit (value already patched) from application to the activity element; every other
+        // edit is correct, so rejection is attributable to element scoping alone.
+        val misplaced = File(outputs, "misplaced-golden.apk")
+        if (!misplaced.isFile) throw GradleException("bad control missing: ${misplaced.absolutePath} (:core:test must produce it)")
+        val misplacedRecords = parseDump(mustPass("aapt2 dump xmltree misplaced-edit variant", aapt2.absolutePath, "dump", "xmltree",
+            misplaced.absolutePath, "--file", "AndroidManifest.xml").text)
+        val misplacedViolations = diffViolations(misplacedRecords, jsonList(goldenEntry["edits"]))
+        if (misplacedViolations.isEmpty())
+            throw GradleException("BAD CONTROL misplaced-edit variant passed the patch-diff, rejection not proven")
+        println("PASS patch-diff rejects misplaced-edit variant (${misplacedViolations.size} violation(s): ${misplacedViolations.take(2)})")
         // ApksArchive members, when a pipeline run left .apks files in the oracle dir.
         outputs.listFiles { f -> f.isFile && f.name.endsWith(".apks") }?.sortedBy { it.name }?.forEach { apks ->
             ZipFile(apks).use { zip ->
