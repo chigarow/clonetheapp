@@ -31,6 +31,9 @@ interface OutputStore {
      * ANY thread (keep runs on a worker); the receiver marshals to main.
      */
     fun setOnTreeRevoked(callback: ((CloneException) -> Unit)?) {}
+
+    /** Council B3: launches the persisted output-folder pick (first-use affordance). */
+    fun chooseFolder() {}
 }
 
 /**
@@ -106,7 +109,7 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
     }
 
     /** Offers the persisted ACTION_OPEN_DOCUMENT_TREE store folder (mirror target). */
-    fun chooseStoreFolder() {
+    override fun chooseFolder() {
         activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_TREE)
     }
 
@@ -152,12 +155,12 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         private const val KEY_TREE = "tree_uri"
         private const val COPY_BUFFER_BYTES = 64 * 1024
 
-        /** Re-pick prompt for a revoked store folder; wired to [chooseStoreFolder]. */
+        /** Re-pick prompt for a revoked store folder; wired to [chooseFolder]. */
         fun revokedPrompt(activity: Activity, store: AndroidOutputStore) {
             AlertDialog.Builder(activity)
                 .setTitle(R.string.storage_folder_revoked)
                 .setMessage(R.string.storage_folder_revoked_hint)
-                .setPositiveButton(R.string.choose_again) { _, _ -> store.chooseStoreFolder() }
+                .setPositiveButton(R.string.choose_again) { _, _ -> store.chooseFolder() }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }

@@ -66,6 +66,21 @@ class ClonePipelineTest {
 
     private fun goldenSource() = signedGolden(File(temp.root, "golden-source.apk"))
 
+    /** Council B1 pin: the pipeline keys identity off the manifest, never the file name. */
+    @Test
+    fun `pipeline is green with a source file name that differs from the manifest package`() {
+        val source = File(temp.root, "Photos.apk")
+        check(goldenSource().renameTo(source)) { "rename failed" }
+        val artifact = pipeline().run(
+            ApkSource.FileSource(source),
+            goldenSpec,
+            File(temp.root, "work"),
+            File(temp.root, "out"),
+            device,
+        )
+        assertTrue(artifact is CloneArtifact.SingleApk)
+    }
+
     private fun manifestOf(file: File): AxmlDocument =
         ZipFile(file).use { zip ->
             AxmlDocument.parse(zip.getInputStream(zip.getEntry("AndroidManifest.xml")).readBytes())

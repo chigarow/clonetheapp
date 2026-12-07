@@ -121,7 +121,7 @@ class OutputStoreErrorMappingTest {
 
             val vm = CloneViewModel(
                 saf = object : SafAdapter {
-                    override fun openApk(onPicked: (SourceSummary) -> Unit) =
+                    override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) =
                         onPicked(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"))
                 },
                 installedApps = object : InstalledAppsAdapter {
@@ -169,7 +169,7 @@ class OutputStoreErrorMappingTest {
 
 private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
     saf = object : SafAdapter {
-        override fun openApk(onPicked: (SourceSummary) -> Unit) =
+        override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) =
             onPicked(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"))
     },
     installedApps = object : InstalledAppsAdapter {

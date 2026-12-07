@@ -146,7 +146,8 @@ class MainActivity : Activity() {
     /**
      * Platform probe for PreflightInstallAdapter: base-member facts (T2
      * MemberInspector over the built members), free data bytes, and the
-     * installed clone's version/signer match. Null probe -> no blockers.
+     * installed clone's version/signer match. A null probe (unreadable members)
+     * fails closed in the adapter as a typed INPUT_UNREADABLE blocker.
      */
     private fun preflightProbe(members: List<File>, clonePackage: String): PreflightProbe? {
         val inspector = MemberInspector()
@@ -365,6 +366,11 @@ class MainActivity : Activity() {
         PopupMenu(this, anchor).apply {
             menu.add(getString(R.string.key_backup)).setOnMenuItemClickListener {
                 KeyBackupDialog.show(this@MainActivity, keys)
+                true
+            }
+            // Council B3: first-use output-folder affordance, mirroring the key-backup entry.
+            menu.add(getString(R.string.output_folder)).setOnMenuItemClickListener {
+                vm.chooseOutputFolder()
                 true
             }
             show()

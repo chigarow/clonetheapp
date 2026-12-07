@@ -2,6 +2,8 @@ package com.clonemyapp.core.container
 
 import com.clonemyapp.core.error.CloneException
 import com.clonemyapp.core.error.ErrorCode
+import com.clonemyapp.core.zip.RebuildLimits
+import com.clonemyapp.core.zip.StreamLimiter
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -154,13 +156,14 @@ internal object MiniJson {
  * Schema-pinned XAPK v2: manifest.json must carry `split_configs` (string array)
  * and `split_apks` (objects with a `file` string); those names are the members.
  */
-internal class XapkReader {
+internal class XapkReader(private val limits: RebuildLimits = RebuildLimits()) {
     fun members(zip: ZipFile, entries: List<CdEntry>, workDir: File): List<File> {
         val obb = entries.firstOrNull { it.name.endsWith(".obb") || it.name.startsWith("Android/obb/") }
         if (obb != null) throw CloneException(ErrorCode.OBB_UNSUPPORTED, member = obb.name)
         val names = memberNames(readEntry(zip, "manifest.json"))
         val dir = File(workDir, "xapk")
-        return names.map { name -> extractEntry(zip, name, File(dir, name)) }
+        val limiter = StreamLimiter(limits)
+        return names.map { name -> extractEntry(zip, name, File(dir, name), limiter) }
     }
 
     private fun memberNames(json: ByteArray): List<String> {

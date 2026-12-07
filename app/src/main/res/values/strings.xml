@@ -5,6 +5,7 @@
     <string name="choose_installed">Choose an installed app</string>
     <string name="overflow_glyph">⋮</string>
     <string name="key_backup">Key backup</string>
+    <string name="output_folder">Output folder</string>
     <string name="key_backup_title">Key backup</string>
     <string name="key_backup_hint">Export the clone signing key with a passphrase, or import a previously exported key file.</string>
     <string name="export_key">Export key</string>

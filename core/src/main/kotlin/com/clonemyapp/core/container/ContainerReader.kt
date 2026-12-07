@@ -3,6 +3,8 @@ package com.clonemyapp.core.container
 import com.clonemyapp.core.axml.AxmlDocument
 import com.clonemyapp.core.error.CloneException
 import com.clonemyapp.core.error.ErrorCode
+import com.clonemyapp.core.zip.RebuildLimits
+import com.clonemyapp.core.zip.StreamLimiter
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -102,18 +104,32 @@ internal fun readEntry(
 }
 
 /** Extracts one listed member under workDir, re-checking the path before touching disk. */
-internal fun extractEntry(zip: ZipFile, name: String, dest: File): File {
+internal fun extractEntry(zip: ZipFile, name: String, dest: File, limiter: StreamLimiter): File {
     if (unsafeArchivePath(name)) throw CloneException(ErrorCode.UNSAFE_ARCHIVE_PATH, member = name)
     val entry = zip.getEntry(name)
         ?: throw CloneException(ErrorCode.CORRUPT_ARCHIVE, member = name, detail = "listed member missing")
     dest.parentFile?.mkdirs()
+    limiter.beginEntry(name)
     zip.getInputStream(entry).use { input ->
-        dest.outputStream().use { output -> input.copyTo(output) }
+        dest.outputStream().use { output ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                limiter.onBytes(count, name)
+                output.write(buffer, 0, count)
+            }
+        }
     }
+    // Council B2: the expansion ratio caps zip bombs at extraction, not just rebuild.
+    limiter.endEntry(entry.compressedSize, name)
     return dest
 }
 
-class ContainerReader(private val inspector: MemberInspector = MemberInspector()) {
+class ContainerReader(
+    private val inspector: MemberInspector = MemberInspector(),
+    private val limits: RebuildLimits = RebuildLimits(),
+) {
     fun open(source: ApkSource, workDir: File, device: DeviceProfile): ApkSet = try {
         when (source) {
             is ApkSource.FileSource -> openFile(source.file, workDir, device)
@@ -142,16 +158,16 @@ class ContainerReader(private val inspector: MemberInspector = MemberInspector()
         }
         // toc.pb (bundletool) is decisive and comes first: its variant selection needs the device.
         if (entries.any { it.name == "toc.pb" }) {
-            val members = ZipFile(file).use { zip -> ApksReader().bundletool(zip, workDir, device) }
+            val members = ZipFile(file).use { zip -> ApksReader(limits).bundletool(zip, workDir, device) }
             return assemble(members, ContainerKind.BUNDLETOOL_APKS, device)
         }
         // Sentinel names are matched before the root-manifest fallback.
         if (entries.any { it.name == "info.json" }) {
-            val members = ZipFile(file).use { zip -> ApkmReader().members(zip, entries, workDir) }
+            val members = ZipFile(file).use { zip -> ApkmReader(limits).members(zip, entries, workDir) }
             return assemble(members, ContainerKind.APKM, device)
         }
         if (entries.any { it.name == "manifest.json" }) {
-            val members = ZipFile(file).use { zip -> XapkReader().members(zip, entries, workDir) }
+            val members = ZipFile(file).use { zip -> XapkReader(limits).members(zip, entries, workDir) }
             return assemble(members, ContainerKind.XAPK, device)
         }
         val topApks = entries.filter { '/' !in it.name && it.name.endsWith(".apk") }
@@ -191,7 +207,7 @@ class ContainerReader(private val inspector: MemberInspector = MemberInspector()
     }
 
     private fun extractFlat(file: File, topApks: List<CdEntry>, workDir: File): List<File> =
-        ZipFile(file).use { zip -> ApksReader().flat(zip, topApks, workDir) }
+        ZipFile(file).use { zip -> ApksReader(limits).flat(zip, topApks, workDir) }
 
     /**
      * One top-level apk with no root manifest: a wrapper zip around a single apk.

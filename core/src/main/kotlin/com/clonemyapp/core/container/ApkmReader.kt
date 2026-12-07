@@ -2,6 +2,8 @@ package com.clonemyapp.core.container
 
 import com.clonemyapp.core.error.CloneException
 import com.clonemyapp.core.error.ErrorCode
+import com.clonemyapp.core.zip.RebuildLimits
+import com.clonemyapp.core.zip.StreamLimiter
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -10,11 +12,12 @@ import java.util.zip.ZipFile
  * string); those names are the members. Encryption is decided by the container's
  * central-directory flags before any entry is read.
  */
-internal class ApkmReader {
+internal class ApkmReader(private val limits: RebuildLimits = RebuildLimits()) {
     fun members(zip: ZipFile, entries: List<CdEntry>, workDir: File): List<File> {
         val names = memberNames(readEntry(zip, "info.json"))
         val dir = File(workDir, "apkm")
-        return names.map { name -> extractEntry(zip, name, File(dir, name)) }
+        val limiter = StreamLimiter(limits)
+        return names.map { name -> extractEntry(zip, name, File(dir, name), limiter) }
     }
 
     private fun memberNames(json: ByteArray): List<String> {

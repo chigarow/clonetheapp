@@ -58,7 +58,16 @@ class CloneViewModel(
     fun listInstalled(): List<AppEntry> = installedApps.listInstalled()
 
     fun pickApkFile() {
-        saf.openApk { summary -> dispatch(CloneEvent.FilePicked(summary, installedPackages())) }
+        saf.openApk(
+            { summary -> dispatch(CloneEvent.FilePicked(summary, installedPackages())) },
+            // Council B1: staging/identity failures are typed at the pick, not silent.
+            { e -> dispatch(CloneEvent.Failure(e.code, e.member)) },
+        )
+    }
+
+    /** Council B3: first-use output-folder affordance (Sources overflow). */
+    fun chooseOutputFolder() {
+        output.chooseFolder()
     }
 
     fun chooseInstalled(entry: AppEntry) {

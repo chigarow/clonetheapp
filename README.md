@@ -42,9 +42,12 @@ Full verification (unit + oracle + APK):
 ./gradlew :core:test :app:testDebugUnitTest :core:verifyClonesWithHostTools :app:assembleDebug
 ```
 
+Add `-PoracleRequired=true` to fail closed: the oracle gate then refuses to pass when the host-tools verification cannot run, instead of reporting success.
+
 Device gate (rooted device over adb TLS, MI 5 / Android 15 used for delivery):
 
 ```bash
+./gradlew :app:assembleDebugAndroidTest
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell appops set com.clonemyapp REQUEST_INSTALL_PACKAGES allow

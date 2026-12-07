@@ -8,6 +8,8 @@ import com.clonemyapp.adapters.InstalledAppsAdapter
 import com.clonemyapp.adapters.OutputStore
 import com.clonemyapp.adapters.SafAdapter
 import com.clonemyapp.core.container.CloneArtifact
+import com.clonemyapp.core.error.CloneException
+import com.clonemyapp.core.error.ErrorCode
 import com.clonemyapp.core.pipeline.CloneSpec
 import com.clonemyapp.domain.CloneState
 import com.clonemyapp.domain.SourceSummary
@@ -29,7 +31,7 @@ class CloneViewModelTest {
     }
 
     private class FakeSaf : SafAdapter {
-        override fun openApk(onPicked: (SourceSummary) -> Unit) = onPicked(summary)
+        override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) = onPicked(summary)
     }
 
     private class FakeInstalled : InstalledAppsAdapter {
@@ -243,5 +245,51 @@ class CloneViewModelTest {
         assertEquals(CloneState.InstallPending(intentSender = null), vm.state)
         vm.installActionCompleted() // launcher result
         assertEquals(CloneState.Done(cloned, null), vm.state)
+    }
+
+    // --- Council round (task 14): B3 output-folder affordance + B1 typed pick failure ---
+
+    @Test fun `output folder pick delegates to the store`() {
+        var chosen = false
+        val store = object : OutputStore {
+            override fun keep(artifact: CloneArtifact): List<File> = listOf(artifact.outermost())
+            override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+            override fun chooseFolder() {
+                chosen = true
+            }
+        }
+        val vm = CloneViewModel(
+            saf = FakeSaf(),
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = store,
+            runPipeline = instantRun,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        vm.chooseOutputFolder()
+        assertTrue("the store's folder picker must be reachable from the VM", chosen)
+    }
+
+    @Test fun `typed saf pick failure lands as a failed state`() {
+        val failing = object : SafAdapter {
+            override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) {
+                onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "Photos.apks", detail = "no manifest"))
+            }
+        }
+        val vm = CloneViewModel(
+            saf = failing,
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        vm.pickApkFile()
+        assertEquals(CloneState.Failed(ErrorCode.INPUT_UNREADABLE, "Photos.apks"), vm.state)
+    }
+
+    private fun CloneArtifact.outermost(): File = when (this) {
+        is CloneArtifact.SingleApk -> file
+        is CloneArtifact.ApksArchive -> file
     }
 }

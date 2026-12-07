@@ -122,7 +122,11 @@ class CloneStateMachine {
         is CloneEvent.Failure ->
             // T11 states plus Done: storage/export failures surface from the
             // result screen (Task 12 fix round 1) instead of being swallowed.
-            if (s is CloneState.Running || s is CloneState.FormConfirmed || s is CloneState.InstallPending || s is CloneState.Done) {
+            // Plus Idle (task 14, council B1): a typed SAF pick failure reaches
+            // the user from the Sources screen, it is never silently dropped.
+            if (s is CloneState.Idle || s is CloneState.Running || s is CloneState.FormConfirmed ||
+                s is CloneState.InstallPending || s is CloneState.Done
+            ) {
                 CloneState.Failed(e.code, e.member)
             } else {
                 s
