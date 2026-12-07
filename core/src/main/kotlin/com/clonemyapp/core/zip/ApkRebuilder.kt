@@ -29,6 +29,7 @@ const val ZIP32_OUTPUT_CEILING: Long = 0xFFFFFFFFL - 0x10000L
 
 private const val ARSC_ENTRY = "resources.arsc"
 private const val MANIFEST_ENTRY = "AndroidManifest.xml"
+private const val DATA_DESCRIPTOR_FLAG = 0x0008
 private val SIGNATURE_EXTENSIONS = listOf(".SF", ".RSA", ".DSA", ".EC")
 
 /**
@@ -46,6 +47,7 @@ class ApkRebuilder(
         try {
             copyEntries(input, output)
             replaceManifestAndRealign(output, replacementManifest)
+            normalizeLocalHeaders(output)
             guardOutputCeiling(output)
         } catch (e: CloneException) {
             output.delete()
@@ -160,7 +162,10 @@ class ApkRebuilder(
                 "rebuilt archive ends at offset $end, over the $maxOutputOffset output ceiling")
     }
 
-    private fun endOfCentralDirectory(file: File): Long = RandomAccessFile(file, "r").use { input ->
+    private fun endOfCentralDirectory(file: File): Long =
+        RandomAccessFile(file, "r").use { endOfCentralDirectory(it) }
+
+    private fun endOfCentralDirectory(input: RandomAccessFile): Long {
         var position = input.length() - 22
         val floor = maxOf(0L, input.length() - 22 - 0xFFFF)
         while (position >= floor) {
@@ -168,7 +173,60 @@ class ApkRebuilder(
             if (readLeInt(input) == 0x06054b50L) return position
             position--
         }
-        throw CloneException(CORRUPT_ARCHIVE, file.name, "no end of central directory in rebuilt output")
+        throw CloneException(CORRUPT_ARCHIVE, "output", "no end of central directory in rebuilt output")
+    }
+
+    /**
+     * The JDK writer flags DEFLATED entries as data-descriptor records with zeroed local
+     * sizes, while apkzlib's rewritten central directory drops that flag; apksig and the
+     * platform reject the mismatch. Copy each central record's flags, CRC and sizes into
+     * its local header so both views agree without descriptors.
+     */
+    private fun normalizeLocalHeaders(file: File) {
+        RandomAccessFile(file, "rw").use { input ->
+            val eocd = endOfCentralDirectory(input)
+            input.seek(eocd + 10)
+            val count = readLeShort(input)
+            input.seek(eocd + 16)
+            var central = readLeInt(input)
+            repeat(count) {
+                input.seek(central + 8)
+                val flags = readLeShort(input)
+                input.seek(central + 16)
+                val crc = readLeInt(input)
+                val compressedSize = readLeInt(input)
+                val uncompressedSize = readLeInt(input)
+                input.seek(central + 28)
+                val nameLength = readLeShort(input)
+                val extraLength = readLeShort(input)
+                val commentLength = readLeShort(input)
+                input.seek(central + 42)
+                val local = readLeInt(input)
+                central += 46 + nameLength + extraLength + commentLength
+                input.seek(local + 6)
+                val localFlags = readLeShort(input)
+                input.seek(local + 6)
+                writeLeShort(input, localFlags and DATA_DESCRIPTOR_FLAG.inv())
+                input.seek(local + 14)
+                writeLeInt(input, crc)
+                writeLeInt(input, compressedSize)
+                writeLeInt(input, uncompressedSize)
+            }
+        }
+    }
+
+    private fun readLeShort(input: RandomAccessFile): Int {
+        var value = 0
+        for (shift in 0 until 16 step 8) value = value or (input.readUnsignedByte() shl shift)
+        return value
+    }
+
+    private fun writeLeShort(input: RandomAccessFile, value: Int) {
+        for (shift in 0 until 16 step 8) input.write((value ushr shift) and 0xFF)
+    }
+
+    private fun writeLeInt(input: RandomAccessFile, value: Long) {
+        for (shift in 0 until 32 step 8) input.write(((value ushr shift) and 0xFFL).toInt())
     }
 
     private fun readLeInt(input: RandomAccessFile): Long {
