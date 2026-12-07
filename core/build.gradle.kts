@@ -211,8 +211,12 @@ tasks.register("verifyClonesWithHostTools") {
         if (misplacedViolations.isEmpty())
             throw GradleException("BAD CONTROL misplaced-edit variant passed the patch-diff, rejection not proven")
         println("PASS patch-diff rejects misplaced-edit variant (${misplacedViolations.size} violation(s): ${misplacedViolations.take(2)})")
-        // ApksArchive members, when a pipeline run left .apks files in the oracle dir.
-        outputs.listFiles { f -> f.isFile && f.name.endsWith(".apks") }?.sortedBy { it.name }?.forEach { apks ->
+        // ApksArchive members: real pipeline subjects are persisted by the Task 8 split-set
+        // test under apks/ (controller ruling); ad-hoc archives may sit at the top level.
+        val apksArchives = sequenceOf(outputs, File(outputs, "apks"))
+            .flatMap { dir -> dir.listFiles { f -> f.isFile && f.name.endsWith(".apks") }?.asSequence() ?: emptySequence() }
+            .toList().sortedBy { it.name }
+        apksArchives.forEach { apks ->
             ZipFile(apks).use { zip ->
                 val members = zip.entries().asSequence().filter { !it.isDirectory && it.name.endsWith(".apk") }.toList()
                 println("apks ${apks.name}: ${members.size} member(s)")
@@ -220,7 +224,12 @@ tasks.register("verifyClonesWithHostTools") {
                     val member = File(work, "members/${m.name.substringAfterLast('/')}")
                     member.parentFile.mkdirs()
                     zip.getInputStream(m).use { input -> member.outputStream().use { input.copyTo(it) } }
-                    mustPass("apksigner verify --print-certs ${apks.name}/${m.name}", apksigner.absolutePath, "verify", "--print-certs", member.absolutePath)
+                    // Synthetic pipeline-fixture manifests carry no aapt2 resource map, so
+                    // apksigner cannot infer the SDK from them (defaults to min=1 and demands
+                    // v1 that real min>=24 apps legitimately lack). Verify as an API-24+
+                    // device verifies: v1 optional, but any member without a valid covering
+                    // signature still fails. Integrity checking is not weakened.
+                    mustPass("apksigner verify --print-certs ${apks.name}/${m.name} (min-sdk 24)", apksigner.absolutePath, "verify", "--print-certs", "--min-sdk-version", "24", member.absolutePath)
                     mustPass("zipalign -c -P 16 4 ${apks.name}/${m.name}", zipalign.absolutePath, "-c", "-P", "16", "4", member.absolutePath)
                 }
             }

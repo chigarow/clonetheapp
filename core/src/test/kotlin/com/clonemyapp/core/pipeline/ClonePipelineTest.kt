@@ -265,6 +265,20 @@ class ClonePipelineTest {
             assertTrue(meta["createdAtEpochMs"] as Long > 0)
         }
         assertAligned(archive.members[0])
+        // Task 10 controller ruling: persist this REAL pipeline artifact as host-oracle
+        // subjects (archive + members alongside, PatchedGoldenTest's root-relative root);
+        // the assert guards persistence so a silent regression fails this suite. Member
+        // names mirror the archive entries, the layout the oracle unpacks.
+        val oracleDir = File("../build/oracle-outputs/apks")
+        oracleDir.mkdirs()
+        archive.file.copyTo(File(oracleDir, "clone-set.apks"), overwrite = true)
+        val entryNames = ZipFile(archive.file).use { zip ->
+            zip.entries().asSequence().filter { it.name.endsWith(".apk") }.map { it.name }.toList()
+        }
+        archive.members.zip(entryNames).forEach { (member, name) -> member.copyTo(File(oracleDir, name), overwrite = true) }
+        assertTrue("oracle subjects must persist",
+            File(oracleDir, "clone-set.apks").isFile && entryNames.size == archive.members.size &&
+                entryNames.all { File(oracleDir, it).isFile })
     }
 
     // ---------------------------------------------------------------- Group 3: v1 policy
