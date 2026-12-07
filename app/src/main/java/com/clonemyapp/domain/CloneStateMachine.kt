@@ -108,7 +108,14 @@ class CloneStateMachine {
             else -> s
         }
         is CloneEvent.InstallCompleted ->
-            if (s is CloneState.InstallPending) lastArtifact?.let { CloneState.Done(it, e.blockedBy) } ?: s else s
+            if (s is CloneState.InstallPending) {
+                // T12 (pendingSender refresh per install): a consumed episode's sender
+                // must never ride into the next one; PackageInstaller senders are one-shot.
+                pendingSender = null
+                lastArtifact?.let { CloneState.Done(it, e.blockedBy) } ?: s
+            } else {
+                s
+            }
         is CloneEvent.Succeeded ->
             if (s is CloneState.Running || s is CloneState.FormConfirmed) CloneState.Done(e.artifact, null) else s
 
@@ -118,7 +125,10 @@ class CloneStateMachine {
             } else {
                 s
             }
-        is CloneEvent.Canceled -> CloneState.Idle
+        is CloneEvent.Canceled -> {
+            pendingSender = null
+            CloneState.Idle
+        }
     }
 
     private fun sourceReady(summary: SourceSummary, installed: Set<String>): CloneState.SourceReady {

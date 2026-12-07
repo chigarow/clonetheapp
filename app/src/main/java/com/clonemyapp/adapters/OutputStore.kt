@@ -1,7 +1,20 @@
 package com.clonemyapp.adapters
 
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import com.clonemyapp.R
 import com.clonemyapp.core.container.CloneArtifact
+import com.clonemyapp.core.error.CloneException
+import com.clonemyapp.core.error.ErrorCode.OUTPUT_WRITE_FAILED
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 /** Storage seam: Keep persists locally, Export goes through SAF. Implemented in Task 12. */
 interface OutputStore {
@@ -10,4 +23,126 @@ interface OutputStore {
 
     /** Launches a SAF create-document flow for the artifact; reports the outcome. */
     fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit)
+}
+
+/**
+ * Real store: Keep writes the artifact into the pinned default dir
+ * (getExternalFilesDir(null)/clones/, filesDir fallback) with tmp+rename, and
+ * best-effort mirrors it into the user-picked persisted tree when one exists.
+ * Revoked tree access fires [onTreeRevoked] (typed error + re-pick prompt).
+ * Export is ACTION_CREATE_DOCUMENT titled with the artifact file name, which is
+ * the pipeline's <label>.apk / <label>.apks naming.
+ */
+class AndroidOutputStore(private val activity: Activity) : OutputStore {
+    private val prefs = activity.getSharedPreferences(PREFS, Activity.MODE_PRIVATE)
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Fired with the typed error when the persisted store tree was revoked or failed; the UI re-prompts. */
+    var onTreeRevoked: ((CloneException) -> Unit)? = null
+
+    private var pendingExport: ((Result<Unit>) -> Unit)? = null
+    private var pendingExportFile: File? = null
+
+    /** The pinned store root: external files clones dir, filesDir fallback when external is null. */
+    fun clonesDir(): File =
+        activity.getExternalFilesDir(null)?.let { File(it, "clones") } ?: File(activity.filesDir, "clones")
+
+    override fun keep(artifact: CloneArtifact): List<File> {
+        val source = artifact.outermostFile()
+        val dir = clonesDir()
+        dir.mkdirs()
+        val stored = File(dir, source.name)
+        val tmp = File(dir, "." + source.name + ".tmp")
+        Files.copy(source.toPath(), tmp.toPath(), REPLACE_EXISTING)
+        Files.move(tmp.toPath(), stored.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        mirrorToTree(stored)
+        return listOf(stored)
+    }
+
+    override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
+        pendingExport = onResult
+        pendingExportFile = artifact.outermostFile()
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_TITLE, artifact.outermostFile().name)
+        }
+        activity.startActivityForResult(intent, REQUEST_EXPORT)
+    }
+
+    /** Routes from MainActivity.onActivityResult (request code [REQUEST_EXPORT]). */
+    fun onExportPicked(uri: Uri?) {
+        val callback = pendingExport
+        val source = pendingExportFile
+        pendingExport = null
+        pendingExportFile = null
+        if (uri == null || callback == null || source == null) return // user canceled: drop, no error
+        Thread {
+            val result = runCatching {
+                activity.contentResolver.openOutputStream(uri)!!.use { out ->
+                    source.inputStream().use { it.copyTo(out, COPY_BUFFER_BYTES) }
+                }
+                Unit
+            }
+            main.post { callback(result) }
+        }.start()
+    }
+
+    /** Offers the persisted ACTION_OPEN_DOCUMENT_TREE store folder (mirror target). */
+    fun chooseStoreFolder() {
+        activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_TREE)
+    }
+
+    /** Routes from MainActivity.onActivityResult (request code [REQUEST_TREE]). */
+    fun onTreePicked(uri: Uri?) {
+        if (uri == null) return
+        activity.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+        prefs.edit().putString(KEY_TREE, uri.toString()).apply()
+    }
+
+    private fun mirrorToTree(stored: File) {
+        val uri = prefs.getString(KEY_TREE, null)?.let(Uri::parse) ?: return
+        val alive = activity.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+        if (!alive) {
+            // Pinned: revoked persisted access -> typed error + re-pick prompt.
+            onTreeRevoked?.invoke(CloneException(OUTPUT_WRITE_FAILED, member = stored.name, detail = "store folder access revoked"))
+            return
+        }
+        runCatching {
+            val root = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+            val doc = DocumentsContract.createDocument(activity.contentResolver, root, "application/octet-stream", stored.name)
+                ?: throw IllegalStateException("createDocument returned null")
+            activity.contentResolver.openOutputStream(doc)!!.use { out ->
+                stored.inputStream().use { it.copyTo(out, COPY_BUFFER_BYTES) }
+            }
+        }.onFailure {
+            onTreeRevoked?.invoke(CloneException(OUTPUT_WRITE_FAILED, member = stored.name, detail = "store folder mirror failed: ${it.message}"))
+        }
+    }
+
+    private fun CloneArtifact.outermostFile(): File = when (this) {
+        is CloneArtifact.SingleApk -> file
+        is CloneArtifact.ApksArchive -> file
+    }
+
+    companion object {
+        const val REQUEST_EXPORT = 4004
+        const val REQUEST_TREE = 4003
+        private const val PREFS = "output-store"
+        private const val KEY_TREE = "tree_uri"
+        private const val COPY_BUFFER_BYTES = 64 * 1024
+
+        /** Re-pick prompt for a revoked store folder; wired to [chooseStoreFolder]. */
+        fun revokedPrompt(activity: Activity, store: AndroidOutputStore) {
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.storage_folder_revoked)
+                .setMessage(R.string.storage_folder_revoked_hint)
+                .setPositiveButton(R.string.choose_again) { _, _ -> store.chooseStoreFolder() }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
 }

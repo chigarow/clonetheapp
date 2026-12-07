@@ -154,6 +154,79 @@ class CloneViewModelTest {
         assertNull(installLaunchAction(CloneState.InstallPending(intentSender = null), alreadyLaunched = true))
     }
 
+    // --- T12 wiring pins: install intent choice + cancel hook ---
+
+    @Test fun `install over a live clone package rides the update intent`() {
+        var seenIntent: InstallIntent? = null
+        val capturing = object : InstallAdapter {
+            override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                seenIntent = intent
+                onResult(InstallOutcome.Success)
+            }
+        }
+        val installed = object : InstalledAppsAdapter {
+            override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+        }
+        val vm = CloneViewModel(
+            saf = FakeSaf(),
+            installedApps = installed,
+            installAdapter = capturing,
+            output = fakeOutput,
+            runPipeline = instantRun,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        vm.pickApkFile() // installed set contains com.foo (the ORIGINAL package, not the clone)
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        assertEquals("fresh clone package installs fresh", InstallIntent.FreshInstall, seenIntent)
+    }
+
+    @Test fun `install over an installed clone package rides the update intent`() {
+        var seenIntent: InstallIntent? = null
+        val capturing = object : InstallAdapter {
+            override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                seenIntent = intent
+                onResult(InstallOutcome.Success)
+            }
+        }
+        val installed = object : InstalledAppsAdapter {
+            override fun listInstalled() = listOf(
+                AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"),
+                AppEntry("Photos 2", "com.foo2", isSplit = false, versionName = "1.0"),
+            )
+        }
+        val vm = CloneViewModel(
+            saf = FakeSaf(),
+            installedApps = installed,
+            installAdapter = capturing,
+            output = fakeOutput,
+            runPipeline = instantRun,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        vm.pickApkFile()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        assertEquals("reinstalling over the live clone is an update", InstallIntent.Update, seenIntent)
+    }
+
+    @Test fun `cancel during install pending abandons the active session`() {
+        var abandons = 0
+        val abandonable = object : InstallAdapter {
+            override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) =
+                onResult(InstallOutcome.PendingUserAction(null))
+
+            override fun cancelActiveSession() {
+                abandons += 1
+            }
+        }
+        val vm = vm(install = abandonable)
+        vm.pickApkFile()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        vm.cancel()
+        assertEquals("VM cancel must reach the adapter's session abandon", 1, abandons)
+    }
+
     @Test fun `outcome arriving after the pre outcome render completes only via outcome events`() {
         val fakeInstall = FakeInstall().apply {
             holdOutcome = true

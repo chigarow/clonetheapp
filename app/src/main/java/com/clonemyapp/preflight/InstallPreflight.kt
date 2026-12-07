@@ -1,0 +1,109 @@
+package com.clonemyapp.preflight
+
+import com.clonemyapp.adapters.InstallAdapter
+import com.clonemyapp.adapters.InstallIntent
+import com.clonemyapp.adapters.InstallOutcome
+import com.clonemyapp.core.container.MemberFacts
+import com.clonemyapp.core.error.ErrorCode
+import java.io.File
+
+/** Device/installed-state inputs gathered once per install by the platform probe. */
+data class PreflightProbe(
+    val facts: MemberFacts,
+    val deviceApi: Int,
+    val freeBytes: Long,
+    val installedSignerMatches: Boolean?,
+    val installedVersionCode: Long?,
+    val newVersionCode: Long?,
+    val revisions: Pair<Int, Int>?,
+)
+
+/**
+ * Pure install policy table (plan Task 12). Floors platform-doc verified at
+ * execution (2026-12-08, exact quotes in task-12-report.md):
+ *  - Android 14 / API 34: targetSdkVersion < 23 cannot be installed.
+ *    developer.android.com/about/versions/14/behavior-changes-all#minimum-installable-target-api-level
+ *  - Android 15 / API 35+: targetSdkVersion < 24 cannot be installed.
+ *    developer.android.com/about/versions/15/behavior-changes-all#increased-minimum-target-sdk-version-from-23-to-24
+ * Blockers are reported in pinned table order: sdk floor, storage, signer, downgrade.
+ * Update-scoped checks (signer mismatch, downgrade) apply only when intent == Update;
+ * targetSdk comes from the base MemberFacts (pinned T2 derivation), never a re-parse.
+ */
+class InstallPreflight {
+    fun check(
+        intent: InstallIntent,
+        facts: MemberFacts,
+        deviceApi: Int,
+        requiredBytes: Long,
+        freeBytes: Long,
+        installedSignerMatches: Boolean?,
+        installedVersionCode: Long?,
+        newVersionCode: Long?,
+        revisions: Pair<Int, Int>?,
+    ): List<ErrorCode> {
+        val blockers = mutableListOf<ErrorCode>()
+        val targetSdk = effectiveTargetSdk(facts)
+        val floor = when {
+            deviceApi >= 35 -> 24
+            deviceApi == 34 -> 23
+            else -> null
+        }
+        if (floor != null && targetSdk < floor) blockers += ErrorCode.TARGET_SDK_INSTALL_BLOCKED
+        if (requiredBytes > freeBytes) blockers += ErrorCode.INSUFFICIENT_STORAGE
+        if (intent == InstallIntent.Update) {
+            if (installedSignerMatches == false) blockers += ErrorCode.UPDATE_SIGNER_MISMATCH
+            val downgrade = installedVersionCode != null && newVersionCode != null &&
+                (
+                    newVersionCode < installedVersionCode ||
+                        (newVersionCode == installedVersionCode && revisions != null && revisions.second < revisions.first)
+                    )
+            if (downgrade) blockers += ErrorCode.VERSION_OR_REVISION_DOWNGRADE
+        }
+        return blockers
+    }
+
+    /** Pinned derivation (T2 MemberInspector): explicit targetSdk, else minSdk, else 1. */
+    internal fun effectiveTargetSdk(facts: MemberFacts): Int = facts.targetSdk ?: facts.minSdk ?: 1
+}
+
+/**
+ * Controller-pinned composite: preflight gates install(); a blocked preflight
+ * NEVER creates a session (asserted in InstallPreflightTest with a recording
+ * fake adapter). [runner] moves the probe+check off the caller thread;
+ * [postOutcome] marshals the blocked outcome back (device: worker + main).
+ */
+class PreflightInstallAdapter(
+    private val preflight: InstallPreflight,
+    private val probe: (members: List<File>, clonePackage: String) -> PreflightProbe?,
+    private val delegate: InstallAdapter,
+    private val runner: (Runnable) -> Unit = { it.run() },
+    private val postOutcome: (Runnable) -> Unit = { it.run() },
+) : InstallAdapter {
+    override fun install(
+        members: List<File>,
+        clonePackage: String,
+        intent: InstallIntent,
+        onResult: (InstallOutcome) -> Unit,
+    ) {
+        runner {
+            val probe = probe(members, clonePackage)
+            val blockers = if (probe == null) {
+                emptyList()
+            } else {
+                preflight.check(
+                    intent, probe.facts, probe.deviceApi,
+                    members.sumOf { it.length() }, probe.freeBytes,
+                    probe.installedSignerMatches, probe.installedVersionCode,
+                    probe.newVersionCode, probe.revisions,
+                )
+            }
+            if (blockers.isEmpty()) {
+                delegate.install(members, clonePackage, intent, onResult)
+            } else {
+                postOutcome { onResult(InstallOutcome.Failed(blockers.first())) }
+            }
+        }
+    }
+
+    override fun cancelActiveSession() = delegate.cancelActiveSession()
+}

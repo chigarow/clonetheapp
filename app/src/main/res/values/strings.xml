@@ -72,4 +72,8 @@
     <string name="err_VERSION_OR_REVISION_DOWNGRADE">The update would downgrade the version or revision.</string>
     <string name="err_INSTALL_POLICY_BLOCKED">Device policy blocked installation.</string>
     <string name="err_INSTALL_SESSION_FAILED">The install session failed.</string>
+    <string name="storage_folder_revoked">Clone storage folder unavailable</string>
+    <string name="storage_folder_revoked_hint">Access to the chosen clone storage folder was revoked. Local clones were saved; choose the folder again to keep mirroring there.</string>
+    <string name="choose_again">Choose again</string>
+    <string name="stage_cloning">Cloning</string>
 </resources>

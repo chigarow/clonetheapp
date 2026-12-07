@@ -74,6 +74,8 @@ class CloneViewModel(
         runJob?.cancel()
         runGeneration += 1 // invalidate any emissions from the cancelled run
         installGeneration += 1
+        // T12 wiring: a cancelled episode abandons the in-flight install session.
+        installAdapter.cancelActiveSession()
         dispatch(CloneEvent.Canceled)
     }
 
@@ -89,7 +91,10 @@ class CloneViewModel(
             is CloneArtifact.ApksArchive -> toInstall.members
             is CloneArtifact.SingleApk -> listOf(toInstall.file)
         }
-        installAdapter.install(members, spec.clonePackage, InstallIntent.FreshInstall) { outcome ->
+        // T12 wiring: reinstalling over a live clone is an update (preflight's
+        // signer/downgrade checks apply); a fresh package installs as fresh.
+        val intent = if (spec.clonePackage in installedPackages()) InstallIntent.Update else InstallIntent.FreshInstall
+        installAdapter.install(members, spec.clonePackage, intent) { outcome ->
             if (installGeneration != gen) return@install // stale install outcome
             when (outcome) {
                 is InstallOutcome.PendingUserAction -> dispatch(CloneEvent.InstallUserActionReady(outcome.intentSender))

@@ -3,6 +3,8 @@ package com.clonemyapp.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
@@ -14,75 +16,73 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import com.clonemyapp.R
 import com.clonemyapp.adapters.AppEntry
-import com.clonemyapp.adapters.InstallAdapter
-import com.clonemyapp.adapters.InstallIntent
-import com.clonemyapp.adapters.InstallOutcome
-import com.clonemyapp.adapters.InstalledAppsAdapter
-import com.clonemyapp.adapters.KeyBackupManager
-import com.clonemyapp.adapters.OutputStore
-import com.clonemyapp.adapters.SafAdapter
+import com.clonemyapp.adapters.AndroidInstallAdapter
+import com.clonemyapp.adapters.AndroidKeyBackupManager
+import com.clonemyapp.adapters.AndroidOutputStore
+import com.clonemyapp.adapters.PackageInstalledAppsAdapter
+import com.clonemyapp.adapters.SafSourceAdapter
+import com.clonemyapp.core.container.ApkSource
 import com.clonemyapp.core.container.CloneArtifact
+import com.clonemyapp.core.container.DeviceProfile
+import com.clonemyapp.core.container.MemberInspector
+import com.clonemyapp.core.error.CloneException
 import com.clonemyapp.core.error.ErrorCode
+import com.clonemyapp.core.keys.CloneKeyHandle
+import com.clonemyapp.core.keys.CloneKeyStore
+import com.clonemyapp.core.pipeline.ClonePipeline
 import com.clonemyapp.core.pipeline.CloneSpec
+import com.clonemyapp.preflight.InstallPreflight
+import com.clonemyapp.preflight.PreflightInstallAdapter
+import com.clonemyapp.preflight.PreflightProbe
 import com.clonemyapp.domain.CloneState
 import com.clonemyapp.domain.PackageNameValidator
 import com.clonemyapp.domain.SourceSummary
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 
 /**
  * Dark XML-Views shell. Renders one pinned screen per state family: sources
  * (Idle), form (SourceReady/FormConfirmed/Running), result (InstallPending/
- * Done/Failed). Adapters are fakes until Task 12 wires the real ones.
+ * Done/Failed). Task 12 wires the real adapters (SAF, installed capture,
+ * PackageInstaller + preflight, storage, key backup, ClonePipeline) at this
+ * composition root; the ViewModel keeps the T11 adapter seams.
  */
 class MainActivity : Activity() {
 
-    private val fakeSaf = object : SafAdapter {
-        override fun openApk(onPicked: (SourceSummary) -> Unit) {
-            onPicked(SourceSummary("com.example.golden", "Golden", resolvedLabel = "Golden"))
-        }
-    }
+    private val realSaf = SafSourceAdapter(this)
+    private val realInstalled = PackageInstalledAppsAdapter(applicationContext)
+    private val realInstall = AndroidInstallAdapter(applicationContext)
+    private val output = AndroidOutputStore(this)
+    private val keys = AndroidKeyBackupManager(this)
+    private val installAdapter =
+        PreflightInstallAdapter(InstallPreflight(), ::preflightProbe, realInstall, ::runOffMain) { runOnMain(it) }
 
-    private val fakeInstalled = object : InstalledAppsAdapter {
-        override fun listInstalled() = listOf(
-            AppEntry("Golden", "com.example.golden", isSplit = false, versionName = "1.0"),
-            AppEntry("Gallery", "com.example.gallery", isSplit = true, versionName = "2.3"),
-        )
-    }
+    // The pipeline source decided by the shell: a staged SAF pick wins over the
+    // chosen installed app, which is race-checked-captured at run time.
+    private var pipelineSource: ApkSource? = null
+    private var pipelineInstalledPkg: String? = null
 
-    private val fakeInstall = object : InstallAdapter {
-        var outcome: InstallOutcome = InstallOutcome.Success
-        override fun install(
-            members: List<File>,
-            clonePackage: String,
-            intent: InstallIntent,
-            onResult: (InstallOutcome) -> Unit,
-        ) = onResult(outcome)
-    }
+    private val pipeline = ClonePipeline(keyStore = { CloneKeyStore.loadOrCreate(keysDir()) })
 
-    private val fakeOutput = object : OutputStore {
-        override fun keep(artifact: CloneArtifact): List<File> = listOf(artifact.outermostFile())
-        override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
-            onResult(Result.success(Unit))
-        }
-    }
-
-    private val fakeKeys = object : KeyBackupManager {
-        override fun export(passphrase: String, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
-        override fun import(passphrase: String, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
-    }
-
-    // ponytail: fake pipeline with coarse stage reports until T12 wires ClonePipeline.run.
-    private val fakeRun: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact =
-        { spec, onProgress ->
+    // ponytail: the pipeline exposes no progress callback; wiring reports one
+    // stage boundary before the run. Upgrade = a progress seam in ClonePipeline.
+    private val realRun: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact = { spec, onProgress ->
         withContext(Dispatchers.Default) {
-            onProgress("Reading source", 20)
-            delay(400)
-            onProgress("Signing", 70)
-            delay(300)
-            CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+            onProgress(getString(R.string.stage_cloning), 15)
+            val source = pipelineSource
+                ?: pipelineInstalledPkg?.let { pkg -> realInstalled.captureInstalled(pkg, workDir()) }
+                ?: throw CloneException(ErrorCode.INPUT_UNREADABLE, member = "source", detail = "no clone source picked")
+            pipeline.run(
+                source,
+                spec,
+                workDir(),
+                output.clonesDir(),
+                DeviceProfile(Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT, resources.displayMetrics.densityDpi),
+            )
         }
     }
 
@@ -96,19 +96,103 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         vm = CloneViewModel(
-            saf = fakeSaf,
-            installedApps = fakeInstalled,
-            installAdapter = fakeInstall,
-            output = fakeOutput,
-            runPipeline = fakeRun,
+            saf = realSaf,
+            installedApps = realInstalled,
+            installAdapter = installAdapter,
+            output = output,
+            runPipeline = realRun,
         )
         vm.onUpdate = { runOnUiThread { render() } }
+        output.onTreeRevoked = { AndroidOutputStore.revokedPrompt(this, output) }
         render()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == installRequestCode) vm.installActionCompleted()
+        when (requestCode) {
+            AndroidKeyBackupManager.REQUEST_PICK_BACKUP -> keys.onPicked(data?.data)
+            AndroidOutputStore.REQUEST_EXPORT -> output.onExportPicked(data?.data)
+            AndroidOutputStore.REQUEST_TREE -> output.onTreePicked(data?.data)
+            SafSourceAdapter.REQUEST_PICK_APK -> {
+                realSaf.onPicked(data?.data)
+                realSaf.lastPicked?.let { staged ->
+                    pipelineSource = ApkSource.FileSource(staged)
+                    pipelineInstalledPkg = null
+                }
+            }
+            // Install sender result (OK/cancel) carries NO install truth: the
+            // typed outcome comes only from the adapter's status callback (T12).
+        }
+    }
+
+    private fun keysDir(): File = File(applicationContext.filesDir, "keys")
+
+    private fun workDir(): File = File(cacheDir, "pipeline-run").apply { mkdirs() }
+
+    private fun runOffMain(runnable: Runnable) {
+        Thread(runnable, "install-preflight").apply { isDaemon = true }.start()
+    }
+
+    private fun runOnMain(runnable: Runnable) {
+        runOnUiThread(runnable)
+    }
+
+    /**
+     * Platform probe for PreflightInstallAdapter: base-member facts (T2
+     * MemberInspector over the built members), free data bytes, and the
+     * installed clone's version/signer match. Null probe -> no blockers.
+     */
+    private fun preflightProbe(members: List<File>, clonePackage: String): PreflightProbe? {
+        val inspector = MemberInspector()
+        val base = try {
+            members.asSequence().map { inspector.inspect(it) }.firstOrNull { it.splitName == null }
+        } catch (e: CloneException) {
+            null // the session's platform parse will type the real failure
+        } ?: return null
+        val pm = packageManager
+        val installed = try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                pm.getPackageInfo(clonePackage, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(clonePackage, PackageManager.GET_SIGNATURES)
+            }
+        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+            null
+        }
+        val installedVersionCode = installed?.let {
+            if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong()
+        }
+        val installedSignerMatches = installed?.let { info ->
+            val installedKeyId = if (Build.VERSION.SDK_INT >= 28) {
+                val signing = info.signingInfo ?: return@let null
+                if (signing.hasMultipleSigners()) null
+                else certKeyId(signing.signingCertificateHistory[0])
+            } else {
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.let(::certKeyId)
+            }
+            installedKeyId?.let { it == base.signerCertSha256 }
+        }
+        val freeBytes = android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes
+        return PreflightProbe(
+            facts = base,
+            deviceApi = Build.VERSION.SDK_INT,
+            freeBytes = freeBytes,
+            installedSignerMatches = installedSignerMatches,
+            installedVersionCode = installedVersionCode,
+            newVersionCode = base.versionCode,
+            revisions = null, // the installed revisionCode is not publicly readable
+        )
+    }
+
+    private fun certKeyId(signature: android.content.pm.Signature): String? = try {
+        CloneKeyHandle.keyId(
+            CertificateFactory.getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(signature.toByteArray())) as X509Certificate,
+        )
+    } catch (e: Exception) {
+        null
     }
 
     private fun screenFor(state: CloneState): Int = when (state) {
@@ -263,6 +347,8 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.choose_installed)
             .setItems(entries.map { "${it.label} (${it.packageName})" }.toTypedArray()) { _, which ->
+                pipelineInstalledPkg = entries[which].packageName
+                pipelineSource = null
                 vm.chooseInstalled(entries[which])
             }
             .setNegativeButton(R.string.cancel, null)
@@ -272,7 +358,7 @@ class MainActivity : Activity() {
     private fun showOverflow(anchor: View) {
         PopupMenu(this, anchor).apply {
             menu.add(getString(R.string.key_backup)).setOnMenuItemClickListener {
-                KeyBackupDialog.show(this@MainActivity, fakeKeys)
+                KeyBackupDialog.show(this@MainActivity, keys)
                 true
             }
             show()
