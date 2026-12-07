@@ -1,0 +1,19 @@
+[versions]
+agp = "8.13.2"
+# Kotlin 2.5.0 rejects Gradle 8.13 (requires >= 8.14); approved fallback.
+kotlin = "2.4.21"
+coroutines = "1.11.0"
+apksig = "8.13.2"
+apkzlib = "8.13.2"
+junit = "4.13.2"
+
+[libraries]
+apksig = { module = "com.android.tools.build:apksig", version.ref = "apksig" }
+apkzlib = { module = "com.android.tools.build:apkzlib", version.ref = "apkzlib" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+junit = { module = "junit:junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
