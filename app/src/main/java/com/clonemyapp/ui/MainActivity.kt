@@ -57,7 +57,12 @@ class MainActivity : Activity() {
     // constructor, BEFORE attachBaseContext, crashing on getCacheDir() /
     // getSharedPreferences(); `by lazy` defers construction to first use in
     // onCreate, when the base context is attached.
-    private val realSaf by lazy { SafSourceAdapter(this) }
+    private val realSaf by lazy {
+        SafSourceAdapter(
+            this,
+            DeviceProfile(Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT, resources.displayMetrics.densityDpi),
+        )
+    }
     private val realInstalled by lazy { PackageInstalledAppsAdapter(applicationContext) }
     private val realInstall by lazy { AndroidInstallAdapter(applicationContext) }
     private val output by lazy { AndroidOutputStore(this) }
@@ -68,8 +73,9 @@ class MainActivity : Activity() {
 
     // The pipeline source decided by the shell: a staged SAF pick wins over the
     // chosen installed app, which is race-checked-captured at run time.
-    private var pipelineSource: ApkSource? = null
-    private var pipelineInstalledPkg: String? = null
+    // @Volatile: the pick delivery now binds these from the VM's io worker (F2, round 2).
+    @Volatile private var pipelineSource: ApkSource? = null
+    @Volatile private var pipelineInstalledPkg: String? = null
 
     private val pipeline = ClonePipeline(keyStore = { CloneKeyStore.loadOrCreate(keysDir()) })
 
@@ -110,6 +116,13 @@ class MainActivity : Activity() {
         vm.onUpdate = { runOnUiThread { render() } }
         // The VM marshals this to main; the store fires it from the io worker.
         vm.onOutputRevoked = { AndroidOutputStore.revokedPrompt(this, output) }
+        // F2 (round 2): the staged pick now lands from the VM's io worker; bind it for the pipeline.
+        vm.onFilePicked = {
+            realSaf.lastPicked?.let { staged ->
+                pipelineSource = ApkSource.FileSource(staged)
+                pipelineInstalledPkg = null
+            }
+        }
         render()
     }
 
@@ -120,11 +133,8 @@ class MainActivity : Activity() {
             AndroidOutputStore.REQUEST_EXPORT -> output.onExportPicked(data?.data)
             AndroidOutputStore.REQUEST_TREE -> output.onTreePicked(data?.data)
             SafSourceAdapter.REQUEST_PICK_APK -> {
-                realSaf.onPicked(data?.data)
-                realSaf.lastPicked?.let { staged ->
-                    pipelineSource = ApkSource.FileSource(staged)
-                    pipelineInstalledPkg = null
-                }
+                // F2 (round 2): only routing here; staging + mining run on the VM's io dispatcher.
+                vm.onPickDelivered(data?.data)
             }
             // Install sender result (OK/cancel) carries NO install truth: the
             // typed outcome comes only from the adapter's status callback (T12).

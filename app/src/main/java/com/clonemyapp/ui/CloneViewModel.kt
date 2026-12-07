@@ -43,6 +43,9 @@ class CloneViewModel(
     /** Invoked on the main dispatcher when the persisted store tree is revoked or mirror fails. */
     var onOutputRevoked: ((CloneException) -> Unit)? = null
 
+    /** Invoked after a file pick lands (fix round 2, F2): lets the shell bind the staged artifact. */
+    var onFilePicked: (() -> Unit)? = null
+
     init {
         // The store may fire the revoke callback from any thread (keep runs on
         // ioDispatcher); marshal it to the VM scope (main) before UI touches it.
@@ -59,10 +62,23 @@ class CloneViewModel(
 
     fun pickApkFile() {
         saf.openApk(
-            { summary -> dispatch(CloneEvent.FilePicked(summary, installedPackages())) },
+            { summary ->
+                dispatch(CloneEvent.FilePicked(summary, installedPackages()))
+                onFilePicked?.invoke()
+            },
             // Council B1: staging/identity failures are typed at the pick, not silent.
             { e -> dispatch(CloneEvent.Failure(e.code, e.member)) },
         )
+    }
+
+    /**
+     * Launcher result for the SAF pick (fix round 2, F2): staging + manifest
+     * mining run HERE on [ioDispatcher] (same shape as keep), never on the
+     * main thread inside onActivityResult; typed failures surface through the
+     * adapter's onError and land as a machine Failure in Idle.
+     */
+    fun onPickDelivered(uri: Any?) {
+        scope.launch(ioDispatcher) { saf.onPicked(uri) }
     }
 
     /** Council B3: first-use output-folder affordance (Sources overflow). */

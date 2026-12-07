@@ -169,7 +169,11 @@ class ApksWriterTest {
         ApksWriter().write(inputs, meta, out)
         ZipFile(out).use { zip ->
             val entries = com.clonemyapp.core.container.scanCentralDirectory(out)
-            val restored = com.clonemyapp.core.container.ApksReader().flat(zip, entries, temp.newFolder("import"))
+            val restored = com.clonemyapp.core.container.ApksReader().flat(
+                zip,
+                entries.filter { '/' !in it.name && it.name.endsWith(".apk") }.map { it.name },
+                temp.newFolder("import"),
+            )
             for (member in inputs) {
                 val saved = restored.single { it.name == member.name }
                 val digest = java.security.MessageDigest.getInstance("SHA-256")

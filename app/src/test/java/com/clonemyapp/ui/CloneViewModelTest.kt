@@ -288,6 +288,51 @@ class CloneViewModelTest {
         assertEquals(CloneState.Failed(ErrorCode.INPUT_UNREADABLE, "Photos.apks"), vm.state)
     }
 
+    // --- Fix round 2, F2: pick delivery (staging + mining) runs on the VM io dispatcher ---
+
+    private class RecordingDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
+        val launched = mutableListOf<Runnable>()
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+            launched += block
+            block.run()
+        }
+    }
+
+    /** Deferring fake: openApk only registers; onPicked(uri) delivers later. */
+    private class DeferringSaf : SafAdapter {
+        var delivered = 0
+        private var pending: ((SourceSummary) -> Unit)? = null
+
+        override fun openApk(onPicked: (SourceSummary) -> Unit, onError: (CloneException) -> Unit) {
+            pending = onPicked
+        }
+
+        override fun onPicked(uri: Any?) {
+            delivered += 1
+            pending?.invoke(summary)
+        }
+    }
+
+    @Test fun `pick delivery is dispatched on the vm io dispatcher`() {
+        val dispatcher = RecordingDispatcher()
+        val saf = DeferringSaf()
+        val vm = CloneViewModel(
+            saf = saf,
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = dispatcher,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        vm.pickApkFile() // registers only; nothing heavy on the caller thread
+        assertEquals("no delivery before the launcher result", 0, saf.delivered)
+        vm.onPickDelivered("content://x/Photos.apks") // opaque uri token; the VM must not care
+        assertEquals("delivery must run exactly once", 1, saf.delivered)
+        assertEquals("delivery must be dispatched through ioDispatcher", 1, dispatcher.launched.size)
+        assertEquals(CloneState.SourceReady(summary, "com.foo2", "Photos 2"), vm.state)
+    }
+
     private fun CloneArtifact.outermost(): File = when (this) {
         is CloneArtifact.SingleApk -> file
         is CloneArtifact.ApksArchive -> file

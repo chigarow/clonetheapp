@@ -147,45 +147,25 @@ class ContainerReader(
             throw CloneException(ErrorCode.INPUT_UNREADABLE, member = file.name, detail = "not a readable file")
         }
         val entries = scanCentralDirectory(file)
-        // Encrypted members are rejected before java.util.zip ever opens the archive;
-        // only the APKM format has its own typed refusal.
-        val flagged = entries.firstOrNull { it.encrypted }
-        if (flagged != null) {
-            if (entries.any { it.name == "info.json" }) {
-                throw CloneException(ErrorCode.ENCRYPTED_APKM_UNSUPPORTED, member = flagged.name)
-            }
-            throw CloneException(ErrorCode.ENCRYPTED_ARCHIVE_UNSUPPORTED, member = flagged.name)
-        }
-        // toc.pb (bundletool) is decisive and comes first: its variant selection needs the device.
-        if (entries.any { it.name == "toc.pb" }) {
-            val members = ZipFile(file).use { zip -> ApksReader(limits).bundletool(zip, workDir, device) }
-            return assemble(members, ContainerKind.BUNDLETOOL_APKS, device)
-        }
-        // Sentinel names are matched before the root-manifest fallback.
-        if (entries.any { it.name == "info.json" }) {
-            val members = ZipFile(file).use { zip -> ApkmReader(limits).members(zip, entries, workDir) }
-            return assemble(members, ContainerKind.APKM, device)
-        }
-        if (entries.any { it.name == "manifest.json" }) {
-            val members = ZipFile(file).use { zip -> XapkReader(limits).members(zip, entries, workDir) }
-            return assemble(members, ContainerKind.XAPK, device)
-        }
-        val topApks = entries.filter { '/' !in it.name && it.name.endsWith(".apk") }
-        val hasRootManifest = entries.any { it.name == "AndroidManifest.xml" }
-        return when {
-            // Pinned precedence: two or more top-level apks is a flat set even when a
-            // root manifest is also present.
-            topApks.size >= 2 -> assemble(extractFlat(file, topApks, workDir), ContainerKind.FLAT_APKS, device)
-            hasRootManifest -> {
+        // ONE shared dispatch (council F1, round 2): the same plan drives this
+        // reader and the pick-time identity miner.
+        return when (val plan = planLayout(file, entries, device, limits)) {
+            is LayoutPlan.Plain -> {
                 val facts = PlainApkReader(inspector).read(file)
                 SetValidator.validate(listOf(facts), device)
                 ApkSet(listOf(file), listOf(facts), ContainerKind.PLAIN_APK)
             }
-            topApks.size == 1 -> {
-                val kind = probeSingleApk(file, topApks[0].name)
-                assemble(extractFlat(file, topApks, workDir), kind, device)
-            }
-            else -> throw CloneException(ErrorCode.UNKNOWN_CONTAINER_LAYOUT, detail = "no AndroidManifest.xml or known sentinel")
+            is LayoutPlan.Members ->
+                ZipFile(file).use { zip ->
+                    val members = when (plan.kind) {
+                        ContainerKind.BUNDLETOOL_APKS -> ApksReader(limits).bundletool(zip, plan.names, workDir)
+                        ContainerKind.APKM -> ApkmReader(limits).members(zip, plan.names, workDir)
+                        ContainerKind.XAPK -> XapkReader(limits).members(zip, plan.names, workDir)
+                        ContainerKind.FLAT_APKS, ContainerKind.PLAIN_APK -> ApksReader(limits).flat(zip, plan.names, workDir)
+                        else -> throw CloneException(ErrorCode.UNKNOWN_CONTAINER_LAYOUT, detail = "plan kind ${plan.kind}")
+                    }
+                    assemble(members, plan.kind, device)
+                }
         }
     }
 
@@ -204,50 +184,6 @@ class ContainerReader(
             throw CloneException(ErrorCode.INPUT_UNREADABLE, member = missing.name, detail = "member file missing")
         }
         return assemble(source.files, ContainerKind.INSTALLED_APP, device)
-    }
-
-    private fun extractFlat(file: File, topApks: List<CdEntry>, workDir: File): List<File> =
-        ZipFile(file).use { zip -> ApksReader(limits).flat(zip, topApks, workDir) }
-
-    /**
-     * One top-level apk with no root manifest: a wrapper zip around a single apk.
-     * The inner manifest decides the kind - a declared split means flat layout,
-     * a plain base means the wrapper itself was the apk's container.
-     */
-    private fun probeSingleApk(file: File, name: String): ContainerKind = try {
-        ZipFile(file).use { zip ->
-            val entry = zip.getEntry(name)
-                ?: throw CloneException(ErrorCode.CORRUPT_ARCHIVE, member = name, detail = "entry missing")
-            zip.getInputStream(entry).use { outer ->
-                java.util.zip.ZipInputStream(outer).use { inner ->
-                    var current = inner.nextEntry
-                    while (current != null) {
-                        if (current.name == "AndroidManifest.xml") {
-                            val doc = AxmlDocument.parse(readBounded(inner, MANIFEST_LIMIT, name))
-                            return if (splitDeclared(doc)) ContainerKind.FLAT_APKS else ContainerKind.PLAIN_APK
-                        }
-                        current = inner.nextEntry
-                    }
-                    throw CloneException(ErrorCode.INVALID_APK, member = name, detail = "no AndroidManifest.xml")
-                }
-            }
-        }
-    } catch (e: CloneException) {
-        throw if (e.member == null) CloneException(e.code, name, e.detail) else e
-    } catch (e: IOException) {
-        throw CloneException(ErrorCode.INVALID_APK, member = name, detail = e.message)
-    }
-
-    private fun splitDeclared(doc: AxmlDocument): Boolean {
-        val pool = doc.stringPool
-        val root = doc.elements.firstOrNull { pool[it.name] == "manifest" } ?: return false
-        val attr = root.attributes.firstOrNull { pool[it.name] == "split" || pool[it.name] == "splitName" }
-            ?: return false
-        val value = when (attr.value.type) {
-            3 -> pool[attr.value.data]
-            else -> if (attr.rawValue != -1) pool[attr.rawValue] else null
-        }
-        return !value.isNullOrBlank()
     }
 
     private fun assemble(members: List<File>, kind: ContainerKind, device: DeviceProfile): ApkSet {

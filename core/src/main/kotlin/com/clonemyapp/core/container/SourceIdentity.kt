@@ -2,7 +2,11 @@ package com.clonemyapp.core.container
 
 import com.clonemyapp.core.axml.AxmlDocument
 import com.clonemyapp.core.error.CloneException
+import com.clonemyapp.core.error.ErrorCode
+import com.clonemyapp.core.error.ErrorCode.ARCHIVE_LIMIT_EXCEEDED
 import com.clonemyapp.core.error.ErrorCode.INPUT_UNREADABLE
+import com.clonemyapp.core.zip.RebuildLimits
+import com.clonemyapp.core.zip.StreamLimiter
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -10,58 +14,89 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
- * True manifest package of a picked source file (council B1, task 14): the
- * ROOT manifest decides for a plain APK; a container falls back to its nested
- * top-level members (any member's manifest package is the set's package; the
- * validator pins one package per set). Reads are bounded; every failure is a
- * typed [INPUT_UNREADABLE] — callers must NOT fall back to the file name,
- * which stays a label-only fallback.
+ * True manifest package of a picked source file (council B1; hardened in fix
+ * round 2, F1/F2). The layout dispatch is SHARED with [ContainerReader]
+ * ([planLayout]), so the miner identifies exactly the layouts the reader
+ * accepts — bundletool splits/, directory-prefixed flat sets, root-manifest
+ * precedence included. The nested member scan is bounded by the shared limiter
+ * (per-entry cap aborts mid-inflate; F2a). Every failure is typed: reader
+ * refusal codes (encrypted, schema, layout, toc) propagate as-is; anything
+ * else wraps as [INPUT_UNREADABLE]. Callers must NOT fall back to the file
+ * name, which stays a label-only fallback.
  */
-fun containerManifestPackage(file: File): String = try {
-    ZipFile(file).use { zip ->
-        val root = zip.getEntry("AndroidManifest.xml")
-        if (root != null) {
+fun containerManifestPackage(
+    file: File,
+    device: DeviceProfile,
+    limits: RebuildLimits = RebuildLimits(),
+): String = try {
+    when (val plan = planLayout(file, scanCentralDirectory(file), device, limits)) {
+        is LayoutPlan.Plain -> ZipFile(file).use { zip ->
+            val root = zip.getEntry("AndroidManifest.xml")
             zip.getInputStream(root).use { manifestPackage(it, file.name) }
-        } else {
-            nestedPackage(zip, file.name)
+        }
+
+        is LayoutPlan.Members -> ZipFile(file).use { zip ->
+            for (name in plan.names) {
+                val entry = zip.getEntry(name) ?: continue
+                try {
+                    return memberManifestPackage(zip, entry, name, limits)
+                } catch (ignored: CloneException) {
+                    when (ignored.code) {
+                        // Refusals with member attribution are container truth, propagate.
+                        ErrorCode.ENCRYPTED_APKM_UNSUPPORTED,
+                        ErrorCode.ENCRYPTED_ARCHIVE_UNSUPPORTED,
+                        ErrorCode.UNSUPPORTED_CONTAINER_SCHEMA,
+                        ErrorCode.OBB_UNSUPPORTED,
+                        ErrorCode.UNKNOWN_CONTAINER_LAYOUT,
+                        ErrorCode.INVALID_TOC,
+                        ARCHIVE_LIMIT_EXCEEDED,
+                        -> throw ignored
+
+                        else -> Unit // a member without a usable manifest falls through
+                    }
+                } catch (ignored: IOException) {
+                    // A truncated member falls through to the next one.
+                }
+            }
+            throw CloneException(INPUT_UNREADABLE, member = file.name, detail = "no AndroidManifest.xml in the archive or its members")
         }
     }
 } catch (e: CloneException) {
-    throw CloneException(INPUT_UNREADABLE, member = e.member ?: file.name, detail = "${e.code.name}: ${e.detail ?: e.message}")
+    throw if (e.member != null) e else CloneException(INPUT_UNREADABLE, member = file.name, detail = "${e.code.name}: ${e.detail ?: e.message}")
 } catch (e: IOException) {
     throw CloneException(INPUT_UNREADABLE, member = file.name, detail = "${e.javaClass.simpleName} reading ${file.name}: ${e.message}")
+}
+
+/**
+ * Scans the named member for its manifest WITHOUT extracting: streams the
+ * member, skipping every preceding inner entry but only counting bytes against
+ * the per-entry limiter cap (F2a), so a huge junk entry fails typed instead of
+ * draining unbounded.
+ */
+private fun memberManifestPackage(zip: ZipFile, entry: java.util.zip.ZipEntry, member: String, limits: RebuildLimits): String {
+    val limiter = StreamLimiter(RebuildLimits(maxEntryBytes = limits.maxEntryBytes))
+    limiter.beginEntry(member)
+    zip.getInputStream(entry).use { outer ->
+        ZipInputStream(outer).use { inner ->
+            var current = inner.nextEntry
+            while (current != null) {
+                if (current.name == "AndroidManifest.xml") {
+                    return manifestPackage(inner, member)
+                }
+                // Skip the entry's bytes through the limiter, not a blind skip().
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = inner.read(buffer)
+                    if (count < 0) break
+                    limiter.onBytes(count, member)
+                }
+                current = inner.nextEntry
+            }
+            throw CloneException(ErrorCode.INVALID_APK, member = member, detail = "no AndroidManifest.xml")
+        }
+    }
 }
 
 /** Package attribute of the manifest parsed from [input]; bounded, typed on garbage. */
 private fun manifestPackage(input: InputStream, member: String): String =
     AxmlDocument.parse(readBounded(input, MANIFEST_LIMIT, member)).packageName
-
-/** Walks the top-level apk members (sorted) and returns the first manifest package found. */
-private fun nestedPackage(zip: ZipFile, outer: String): String {
-    val candidates = zip.entries().asSequence()
-        .filter { '/' !in it.name && it.name.endsWith(".apk") }
-        .map { it.name }
-        .sorted()
-        .toList()
-    for (name in candidates) {
-        val entry = zip.getEntry(name) ?: continue
-        try {
-            zip.getInputStream(entry).use { outerStream ->
-                ZipInputStream(outerStream).use { inner ->
-                    var current = inner.nextEntry
-                    while (current != null) {
-                        if (current.name == "AndroidManifest.xml") {
-                            return manifestPackage(inner, name)
-                        }
-                        current = inner.nextEntry
-                    }
-                }
-            }
-        } catch (ignored: CloneException) {
-            // A member without a usable manifest falls through to the next one.
-        } catch (ignored: IOException) {
-            // Ditto for a truncated member.
-        }
-    }
-    throw CloneException(INPUT_UNREADABLE, member = outer, detail = "no AndroidManifest.xml in the archive or its members")
-}

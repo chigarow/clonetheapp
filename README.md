@@ -65,4 +65,4 @@ The debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it w
 
 v1 delivered. Implemented: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, device gate + delivery evidence in `docs/notes/delivery-evidence.md`.
 
-Not in v1: OBB expansion files, encrypted APKM, `permission-tree` apps, split merging, Play distribution, light theme, reinstall-from-saved (capability ships unit-tested but is not a frozen v1 action).
+Not in v1: OBB expansion files, encrypted APKM, `permission-tree` apps, split merging, Play distribution, light theme, reinstall-from-saved (capability ships UNWIRED: no direct reinstaller test exists, `SavedArtifactReinstaller` hardcodes `InstallIntent.FreshInstall`, and it is not a frozen v1 action).
