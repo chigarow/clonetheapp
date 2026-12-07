@@ -29,16 +29,26 @@ interface SafAdapter {
 
     /**
      * Heavy delivery for the launcher result (staging + mining); runs wherever
-     * the shell schedules it. [generation] is the VM's pick stamp (round 5,
-     * critical): the staged file name embeds it (pick-<generation>-<name>), so
-     * two picks with the same display name can never share one path and a
-     * stale worker can never overwrite a newer delivery's bytes.
+     * the shell schedules it. Staged paths are unique PER DELIVERY
+     * ([stagedPickName], round 6, F1) — independent of any generation counter.
      */
-    fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit)
+    fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit)
 }
 
-/** Outcome of one pick delivery: the mined summary and the file the pipeline consumes. */
-data class PickDelivery(val summary: SourceSummary, val stagedFile: java.io.File)
+/** Outcome of one pick delivery: the mined summary, the staged file, and the
+ *  ORIGINAL sanitized display name (round 6, F2: the label fallback derives
+ *  from the display name, never from the staging path). */
+data class PickDelivery(val summary: SourceSummary, val stagedFile: java.io.File, val displayName: String)
+
+/**
+ * Round 6 (F1): staged pick file name — unique PER DELIVERY via UUID.
+ * Generation counters reset when the Activity recreates the ViewModel, so
+ * `pick-<generation>-<name>` could collide across VM instances sharing the
+ * cacheDir; a UUID cannot. The display name stays for traceability ('/' is
+ * the only path-relevant character a provider-supplied name can carry).
+ */
+fun stagedPickName(displayName: String): String =
+    "pick-${java.util.UUID.randomUUID()}-${displayName.replace('/', '_')}"
 
 /**
  * Real SAF pick (round 3, A3; round 4, A3): ACTION_OPEN_DOCUMENT; the chosen
@@ -70,7 +80,7 @@ class SafSourceAdapter(
     }
 
     /** Heavy delivery (staging + mining) for the launcher result; callbacks fire on completion. */
-    override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
+    override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
         val picked = uri as? Uri
         if (picked == null) {
             onError(CloneException(INPUT_UNREADABLE, member = "pick", detail = "no document"))
@@ -79,10 +89,9 @@ class SafSourceAdapter(
         val resolver = activity.contentResolver
         val name = queryDisplayName(picked) ?: "picked.apk"
         picksDir.mkdirs()
-        // Round 5 (critical): per-pick path — the pick generation disambiguates
-        // same-name picks; the display name stays for traceability. '/' is the
-        // only path-relevant character a provider-supplied name can carry.
-        val staged = File(picksDir, "pick-$generation-${name.replace('/', '_')}")
+        // Round 6 (F1): per-DELIVERY uuid path — immune to VM-recreation
+        // counter resets; the display name stays for traceability.
+        val staged = File(picksDir, stagedPickName(name))
         try {
             // B4: a null stream (or a throw) is a typed failure, never `!!`.
             val input = resolver.openInputStream(picked)
@@ -103,7 +112,10 @@ class SafSourceAdapter(
             onError(e)
             return
         }
-        onPicked(PickDelivery(SourceSummary(pkg, staged.nameWithoutExtension, resolvedLabel = null), staged))
+        // F2 (round 6): the label fallback derives from the ORIGINAL display
+        // name, never from the staged path (which now carries a uuid prefix).
+        val summary = SourceSummary(pkg, name.substringBeforeLast('.'), resolvedLabel = null)
+        onPicked(PickDelivery(summary, staged, name))
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {

@@ -124,8 +124,8 @@ class OutputStoreErrorMappingTest {
                 saf = object : SafAdapter {
                     override fun openApk() = Unit
 
-                    override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
-                        onPicked(PickDelivery(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"), File("/fake/photos.apk")))
+                    override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+                        onPicked(PickDelivery(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"), File("/fake/photos.apk"), displayName = "Photos"))
                 },
                 installedApps = object : InstalledAppsAdapter {
                     override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
@@ -176,8 +176,8 @@ private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
     saf = object : SafAdapter {
         override fun openApk() = Unit
 
-        override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
-            onPicked(PickDelivery(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"), File("/fake/photos.apk")))
+        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+            onPicked(PickDelivery(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"), File("/fake/photos.apk"), displayName = "Photos"))
     },
     installedApps = object : InstalledAppsAdapter {
         override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))

@@ -94,7 +94,6 @@ class CloneViewModel(
         scope.launch(ioDispatcher) {
             saf.onPicked(
                 uri,
-                gen,
                 onPicked = { delivery ->
                     scope.launch {
                         if (pickGeneration != gen) {

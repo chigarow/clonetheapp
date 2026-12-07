@@ -34,8 +34,8 @@ class CloneViewModelTest {
     private class FakeSaf : SafAdapter {
         override fun openApk() = Unit
 
-        override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
-            onPicked(PickDelivery(summary, File("/fake/photos.apk")))
+        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+            onPicked(PickDelivery(summary, File("/fake/photos.apk"), displayName = "Photos"))
     }
 
     private class FakeInstalled : InstalledAppsAdapter {
@@ -282,16 +282,16 @@ class CloneViewModelTest {
     }
 
     /** Stateful-free fake: the delivery carries the summary AND its own staged file (round 4, A3).
-     *  Round 5: staged paths mirror the real adapter's per-generation naming contract. */
+     *  Round 6: staged paths are per-delivery (uuid), display name carried for the label. */
     private class UriFakeSaf(private val summaryFor: (String) -> SourceSummary) : SafAdapter {
         val deliveries = mutableListOf<String>()
 
         override fun openApk() = Unit
 
-        override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
+        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
             val token = uri as? String ?: return onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "pick", detail = "no uri"))
             deliveries += token
-            val delivery = PickDelivery(summaryFor(token), File("/fake/picks/pick-$generation-$token.apk"))
+            val delivery = PickDelivery(summaryFor(token), File("/fake/picks/$token.apk"), displayName = token)
             if (token == "cancel") onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "cancel", detail = "canceled"))
             else onPicked(delivery)
         }
@@ -327,7 +327,7 @@ class CloneViewModelTest {
             readyStates.size == 1 && readyStates.single().summary.originalPackage == "com.fresh",
         )
         assertTrue("the superseded delivery must not render a failure", states.none { it is CloneState.Failed })
-        assertEquals("each delivery binds its own staged file", listOf(File("/fake/picks/pick-2-fresh.apk")), bound)
+        assertEquals("each delivery binds its own staged file", listOf(File("/fake/picks/fresh.apk")), bound)
         assertEquals(CloneState.SourceReady(SourceSummary("com.fresh", "Label", resolvedLabel = "Label"), "com.fresh2", "Label 2"), vm.state)
     }
 
@@ -361,7 +361,7 @@ class CloneViewModelTest {
             CloneState.SourceReady(SourceSummary("com.fresh", "Label", resolvedLabel = "Label"), "com.fresh2", "Label 2"),
             vm.state,
         )
-        assertEquals(listOf(File("/fake/picks/pick-2-fresh.apk")), bound)
+        assertEquals(listOf(File("/fake/picks/fresh.apk")), bound)
     }
 
     @Test fun `two overlapping deliveries each bind their own uri`() {
@@ -386,7 +386,7 @@ class CloneViewModelTest {
         main.flushAll()
         assertEquals(
             "no shared pick state: each delivery binds its OWN staged file",
-            listOf(File("/fake/picks/pick-1-first.apk"), File("/fake/picks/pick-1-second.apk")),
+            listOf(File("/fake/picks/first.apk"), File("/fake/picks/second.apk")),
             bound,
         )
         assertEquals(
@@ -395,15 +395,19 @@ class CloneViewModelTest {
         )
     }
 
-    /** Round 5 (critical): writes REAL bytes per delivery so stale-overwrite can be simulated. */
+    /** Round 5/6: mirrors the REAL adapter's staging contract (path + summary derivation). */
     private class StagingFakeSaf(private val picksDir: File) : SafAdapter {
+        val written = mutableListOf<Pair<File, String>>()
+
         override fun openApk() = Unit
 
-        override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
+        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
             val name = uri as? String ?: return onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "pick", detail = "no uri"))
-            val staged = File(picksDir, "pick-$generation-$name")
-            staged.writeText("bytes of generation $generation")
-            onPicked(PickDelivery(SourceSummary("com.same", "Same", resolvedLabel = "Same"), staged))
+            val staged = File(picksDir, com.clonemyapp.adapters.stagedPickName(name))
+            val payload = "bytes of $name (${java.util.UUID.randomUUID()})"
+            staged.writeText(payload)
+            written += staged to payload
+            onPicked(PickDelivery(SourceSummary("com.same", name.substringBeforeLast('.'), resolvedLabel = null), staged, displayName = name))
         }
     }
 
@@ -432,12 +436,85 @@ class CloneViewModelTest {
         main.flushAll() // gen 1 rejected (superseded), gen 2 lands
         assertEquals("the newer delivery must be the only one bound", 1, bound.size)
         val staged = bound.single()
-        assertEquals("distinct per-pick path", "pick-2-photos.apk", staged.name)
-        assertEquals("the pipeline must see the NEWER bytes", "bytes of generation 2", staged.readText())
+        assertEquals("the pipeline must see the NEWER bytes", saf.written.last().second, staged.readText())
         assertTrue(
             "the stale delivery's staged file is cleaned up (best-effort delete on generation-reject)",
-            !File(picks, "pick-1-photos.apk").exists(),
+            saf.written.first().let { (file, _) -> !file.exists() },
         )
+    }
+
+    @Test fun `staged paths stay unique across vm recreation same gen same name`() {
+        val io = QueuingDispatcher()
+        val main = QueuingDispatcher()
+        val picks = java.nio.file.Files.createTempDirectory("round6-picks").toFile()
+        // Recreation simulation: TWO independent VM instances over the SHARED
+        // cacheDir; each restarts its generation counter at 1.
+        val bound1 = mutableListOf<File>()
+        val bound2 = mutableListOf<File>()
+        val saf1 = StagingFakeSaf(picks)
+        val vm1 = CloneViewModel(
+            saf = saf1,
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = io,
+            scope = CoroutineScope(main),
+        )
+        vm1.onFilePicked = { bound1 += it }
+        vm1.pickApkFile()
+        vm1.onPickDelivered("photos.apk")
+        io.flushAll()
+        main.flushAll()
+
+        val saf2 = StagingFakeSaf(picks)
+        val vm2 = CloneViewModel(
+            saf = saf2,
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = io,
+            scope = CoroutineScope(main),
+        )
+        vm2.onFilePicked = { bound2 += it }
+        vm2.pickApkFile() // also generation 1 after recreation
+        vm2.onPickDelivered("photos.apk") // same display name
+        io.flushAll()
+        main.flushAll()
+
+        assertEquals(1, bound1.size)
+        assertEquals(1, bound2.size)
+        val path1 = bound1.single()
+        val path2 = bound2.single()
+        assertTrue(
+            "per-delivery paths must be unique even with equal generation counters: $path1 vs $path2",
+            path1.name != path2.name,
+        )
+        assertEquals("the older VM's staged bytes must survive the newer pick", saf1.written.single().second, path1.readText())
+        assertEquals("the newer VM's staged bytes must be intact", saf2.written.single().second, path2.readText())
+    }
+
+    @Test fun `suggested label never derives from the staging path`() {
+        val io = QueuingDispatcher()
+        val main = QueuingDispatcher()
+        val picks = java.nio.file.Files.createTempDirectory("round6-labels").toFile()
+        val vm = CloneViewModel(
+            saf = StagingFakeSaf(picks),
+            installedApps = FakeInstalled(),
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = io,
+            scope = CoroutineScope(main),
+        )
+        vm.pickApkFile()
+        vm.onPickDelivered("Photos.apk") // clean display name; the staged path carries prefixes
+        io.flushAll()
+        main.flushAll()
+        val ready = vm.state as CloneState.SourceReady
+        assertEquals("label fallback uses the display name, not the staging path", "Photos", ready.summary.fileBase)
+        assertEquals("Photos 2", ready.suggestedLabel)
     }
 
     @Test fun `sourceready renders only after the staged bind landed`() {
@@ -487,7 +564,7 @@ class CloneViewModelTest {
         val failing = object : SafAdapter {
             override fun openApk() = Unit
 
-            override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
+            override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
                 onError(CloneException(ErrorCode.INPUT_UNREADABLE, member = "Photos.apks", detail = "no manifest"))
             }
         }
@@ -521,9 +598,9 @@ class CloneViewModelTest {
 
         override fun openApk() = Unit
 
-        override fun onPicked(uri: Any?, generation: Long, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
+        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) {
             delivered += 1
-            onPicked(PickDelivery(summary, File("/fake/deferring.apk")))
+            onPicked(PickDelivery(summary, File("/fake/deferring.apk"), displayName = "Photos"))
         }
     }
 
