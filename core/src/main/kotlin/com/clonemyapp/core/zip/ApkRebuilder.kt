@@ -122,7 +122,11 @@ class ApkRebuilder(
     }
 
     private fun checkPath(name: String) {
-        if (name.startsWith('/') || name.split('/').any { it == ".." })
+        // A backslash is a path separator in the writer's danger model, and drive or
+        // UNC prefixes are absolute elsewhere even when this host is POSIX.
+        val normalized = name.replace('\\', '/')
+        val driveLetter = normalized.length >= 2 && normalized[0].isLetter() && normalized[1] == ':'
+        if (normalized.startsWith('/') || driveLetter || normalized.split('/').any { it == ".." })
             throw CloneException(UNSAFE_ARCHIVE_PATH, name, "entry path escapes the archive root")
     }
 

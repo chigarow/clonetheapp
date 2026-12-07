@@ -193,6 +193,15 @@ class ApkRebuilderTest {
         rebuildExpecting(UNSAFE_ARCHIVE_PATH, "/abs.txt", absolute, File(temp.root, "out2.apk"))
     }
 
+    @Test fun `windows separators drive letters and unc forms are rejected`() {
+        val hostile = listOf("..\\evil", "foo\\..\\evil", "C:\\evil", "\\\\server\\share\\x")
+        for ((index, name) in hostile.withIndex()) {
+            val input = File(temp.root, "hostile$index.apk")
+            buildApk(input, listOf(stored(name, "x".toByteArray())))
+            rebuildExpecting(UNSAFE_ARCHIVE_PATH, name, input, File(temp.root, "hostile-out$index.apk"))
+        }
+    }
+
     @Test fun `duplicate entries are rejected`() {
         val input = File(temp.root, "dupes.apk")
         duplicateApk(input)
