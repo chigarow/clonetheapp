@@ -1,9 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.clonemyapp.golden" android:versionCode="7" android:versionName="1.0">
+    package="com.clonetheapp.golden" android:versionCode="7" android:versionName="1.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
     <application android:label="Clône 🌍" android:debuggable="false">
         <activity android:name=".MainActivity" android:exported="true" />
         <service android:name=".SyncService" android:exported="false" />
-        <provider android:name=".DataProvider" android:authorities="com.clonemyapp.golden.data" android:exported="false" />
+        <provider android:name=".DataProvider" android:authorities="com.clonetheapp.golden.data" android:exported="false" />
     </application>
 </manifest>

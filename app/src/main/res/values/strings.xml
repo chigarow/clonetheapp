@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">clonemyapp</string>
+    <string name="app_name">clonetheapp</string>
     <string name="sources_hint">Pick an APK file or choose an installed app to clone it.</string>
     <string name="pick_apk_file">Pick an APK file</string>
     <string name="choose_installed">Choose an installed app</string>

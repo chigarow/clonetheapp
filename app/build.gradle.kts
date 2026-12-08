@@ -3,15 +3,15 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 android {
-    namespace = "com.clonemyapp"
+    namespace = "com.clonetheapp"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.clonemyapp"
+        applicationId = "com.clonetheapp"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
-        testInstrumentationRunner = "com.clonemyapp.CloneInstrumentationRunner"
+        testInstrumentationRunner = "com.clonetheapp.CloneInstrumentationRunner"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

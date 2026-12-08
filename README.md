@@ -1,12 +1,12 @@
-<h1 align="center">clonemyapp</h1>
+<h1 align="center">clonetheapp</h1>
 
 <p align="center">
-  <img src="logo/logo.jpeg" alt="clonemyapp logo" width="128">
+  <img src="logo/logo.jpeg" alt="clonetheapp logo" width="128">
 </p>
 
 <p align="center"><strong>Clone Android apps on-device, fully offline.</strong></p>
 
-clonemyapp reads an app's APK or split-APK set, rewrites its manifest identity, rebuilds each member with correct alignment, re-signs everything with a persistent key, and hands you a installable clone under a new package name. No server, no account, no network.
+clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity, rebuilds each member with correct alignment, re-signs everything with a persistent key, and hands you a installable clone under a new package name. No server, no account, no network.
 
 ## Features
 
@@ -14,7 +14,7 @@ clonemyapp reads an app's APK or split-APK set, rewrites its manifest identity, 
 - **Real cloning, not copying**: package name, label, authorities, permissions, task affinity and component names are rewritten through an allowlisted binary-manifest patcher; everything else is preserved byte-for-byte
 - **Install-ready output**: every member is rebuilt (16 KiB `.so` / 4-byte `resources.arsc` alignment), signed (v2 + v3, plus v1 when needed), and verified before Install, Export or Keep is offered
 - **Re-installable exports**: keep or export clones as flat `.apks` archives that reinstall unchanged (and install in [SAI](https://github.com/Aefyr/SAI))
-- **Lightweight**: Kotlin + coroutines, zero AndroidX, only AOSP `apksig` and `apkzlib` on top of the standard library
+- **Lightweight**: Kotlin + coroutines, no AndroidX today; AOSP `apksig` and `apkzlib` plus their required runtime closures only (the UI revamp adds com.google.android.material + androidx.appcompat; the resolved graph is recorded in `docs/notes/delivery-evidence.md`)
 - **Dark-only UI** with auto-suggested names (`com.foo` -> `com.foo2`, "Photos 2") and a keep-screen-on progress screen
 
 ## How it works
@@ -50,16 +50,18 @@ Device gate (rooted device over adb TLS, MI 5 / Android 15 used for delivery):
 ./gradlew :app:assembleDebugAndroidTest
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb shell appops set com.clonemyapp REQUEST_INSTALL_PACKAGES allow
-adb shell am instrument -w com.clonemyapp.test/com.clonemyapp.CloneInstrumentationRunner
+adb shell appops set com.clonetheapp REQUEST_INSTALL_PACKAGES allow
+adb shell am instrument -w com.clonetheapp.test/com.clonetheapp.CloneInstrumentationRunner
 ```
 
-The instrumentation runner is owned (`CloneInstrumentationRunner` extends `android.app.Instrumentation`, no AndroidX test runner, no extra dependencies). It prints `PASS`/`FAIL` per device test: key round-trip, capture, install session protocol, typed failure mapping. SAI interop uses pinned SAI 4.5 (sha256 `632ce65cc6cde1fb5704375b18bccffd0bfa4d476385375ab8088bc21f5f8f11`, verified by `scripts/device-gate.sh` on every download).
+The instrumentation runner is owned (`CloneInstrumentationRunner` extends `android.app.Instrumentation`, no AndroidX test runner, no extra dependencies). It prints `PASS`/`FAIL` per device test: key round-trip, capture, install session protocol, typed failure mapping. SAI interop uses pinned SAI 4.5 (sha256 `632ce65cc6cde1fb5704375b18bccffd0bfa4d476385375ab8088bc21f5f8f11`) with a VERIFY-FIRST procedure: before any SAI reuse, pull the installed SAI's `base.apk` as root and compare its SHA-256 against the pin. Matching build: reuse it. SAI absent: install it. Different digest or unverifiable: stop and report; never blind-reinstall over an existing SAI.
 
-The debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it with `adb install -r` or any file manager, then grant **Install unknown apps** to clonemyapp in system settings.
+The debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it with `adb install -r` or any file manager, then grant **Install unknown apps** to clonetheapp in system settings.
 
 > [!NOTE]
 > Clones are valid, aligned, signed APKs. Whether a cloned app *runs* depends on the app: signature checks, Play Integrity or hardcoded package strings inside an app's code are beyond manifest-level cloning. Think of v1 as best-effort repackaging with a hard guarantee on artifact validity.
+>
+> Key migration: backups exported by the pre-rebrand build are NOT importable by the renamed app. The at-rest PKCS12 is protected by a fixed local-storage constant that changed with the rebrand (`clonetheapp-local-storage`); keys migrate by direct device transplant, not through backup files.
 
 ## Status
 

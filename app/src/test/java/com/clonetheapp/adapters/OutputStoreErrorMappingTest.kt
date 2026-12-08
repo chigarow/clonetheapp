@@ -1,0 +1,207 @@
+package com.clonetheapp.adapters
+
+import com.clonetheapp.core.container.CloneArtifact
+import com.clonetheapp.core.error.CloneException
+import com.clonetheapp.core.error.ErrorCode.INSUFFICIENT_STORAGE
+import com.clonetheapp.core.error.ErrorCode.OUTPUT_WRITE_FAILED
+import com.clonetheapp.domain.CloneState
+import com.clonetheapp.domain.SourceSummary
+import com.clonetheapp.ui.CloneViewModel
+import java.io.File
+import java.io.IOException
+import java.nio.file.FileSystemException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * FIX 5: storage failures are typed (ENOSPC/EDQUOT -> INSUFFICIENT_STORAGE,
+ * T9 rules) and surface as a Failed state; file work stays off the main thread.
+ */
+class OutputStoreErrorMappingTest {
+
+    // --- typed storage mapping (mirrors ApksWriter.outputFailure) ---
+
+    @Test
+    fun `enospc message maps to insufficient storage`() {
+        val e = storageFailure(IOException("write failed: No space left on device"), "x.apk")
+        assertEquals(INSUFFICIENT_STORAGE, e.code)
+    }
+
+    @Test
+    fun `edquot message maps to insufficient storage`() {
+        val e = storageFailure(IOException("Disk quota exceeded"), "x.apk")
+        assertEquals(INSUFFICIENT_STORAGE, e.code)
+    }
+
+    @Test
+    fun `file system exception reason maps to insufficient storage`() {
+        val e = storageFailure(FileSystemException("/data/x.apk", null, "No space left on device"), "x.apk")
+        assertEquals(INSUFFICIENT_STORAGE, e.code)
+    }
+
+    @Test
+    fun `ordinary io failure maps to output write failed`() {
+        val e = storageFailure(IOException("Input/output error"), "x.apk")
+        assertEquals(OUTPUT_WRITE_FAILED, e.code)
+    }
+
+    // --- VM surfacing (Failed state from Done) ---
+
+    private class ThrowingKeep : OutputStore {
+        override fun keep(artifact: CloneArtifact): List<File> =
+            throw CloneException(OUTPUT_WRITE_FAILED, outerArtifactName(artifact), "disk gone")
+
+        override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+    }
+
+    private class FailingExport : OutputStore {
+        override fun keep(artifact: CloneArtifact): List<File> = listOf(outerArtifactFile(artifact))
+        override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
+            onResult(Result.failure(CloneException(OUTPUT_WRITE_FAILED, outerArtifactName(artifact), "saf write failed")))
+        }
+    }
+
+    private fun doneVm(output: OutputStore): CloneViewModel {
+        val vm = vm(output)
+        vm.pickApkFile()
+        vm.onPickDelivered("content://setup")
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertTrue(vm.state is CloneState.Done)
+        return vm
+    }
+
+    @Test
+    fun `keep failure surfaces a failed state`() {
+        val vm = doneVm(ThrowingKeep())
+        vm.keep()
+        val state = vm.state
+        assertTrue("keep failure must surface Failed", state is CloneState.Failed)
+        assertEquals(OUTPUT_WRITE_FAILED, (state as CloneState.Failed).code)
+    }
+
+    @Test
+    fun `saf export failure surfaces a failed state`() {
+        val vm = doneVm(FailingExport())
+        vm.export()
+        val state = vm.state
+        assertTrue("export failure must surface Failed", state is CloneState.Failed)
+        assertEquals(OUTPUT_WRITE_FAILED, (state as CloneState.Failed).code)
+    }
+
+    // --- FIX (round 2): the tree-revoke callback must be marshaled to main ---
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `tree revoked callback is marshaled to the main dispatcher`() {
+        val mainExec = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "test-main") }
+        val ioExec = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "test-io") }
+        try {
+            val main = mainExec.asCoroutineDispatcher()
+            val io = ioExec.asCoroutineDispatcher()
+
+            // The store fires the revoke callback from INSIDE keep (i.e. from the
+            // io dispatcher thread, exactly like mirrorToTree in production).
+            val revokeDuringKeep = object : OutputStore {
+                var revokeCallback: ((CloneException) -> Unit)? = null
+                override fun setOnTreeRevoked(callback: ((CloneException) -> Unit)?) {
+                    revokeCallback = callback
+                }
+
+                override fun keep(artifact: CloneArtifact): List<File> {
+                    revokeCallback?.invoke(CloneException(OUTPUT_WRITE_FAILED, outerArtifactName(artifact), "tree revoked"))
+                    return listOf(outerArtifactFile(artifact))
+                }
+
+                override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+            }
+
+            val vm = CloneViewModel(
+                saf = object : SafAdapter {
+                    override fun openApk() = Unit
+
+                    override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+                        onPicked(PickDelivery(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"), File("/fake/photos.apk"), displayName = "Photos"))
+                },
+                installedApps = object : InstalledAppsAdapter {
+                    override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+                },
+                installAdapter = object : InstallAdapter {
+                    override fun install(
+                        members: List<File>,
+                        clonePackage: String,
+                        intent: InstallIntent,
+                        onResult: (InstallOutcome) -> Unit,
+                    ) = onResult(InstallOutcome.Success)
+                },
+                output = revokeDuringKeep,
+                runPipeline = { spec, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
+                ioDispatcher = io,
+                scope = CoroutineScope(main),
+            )
+            var revokedOn: String? = null
+            val revoked = java.util.concurrent.CountDownLatch(1)
+            vm.onOutputRevoked = { _ ->
+                revokedOn = Thread.currentThread().name
+                revoked.countDown()
+            }
+            vm.pickApkFile()
+            vm.onPickDelivered("content://setup")
+            awaitUntil(5000) { vm.state is CloneState.SourceReady }
+            vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+            awaitUntil(5000) { vm.state is CloneState.Done }
+            vm.keep() // runs on io; the store fires the callback from the io thread
+            assertTrue("revoke callback must arrive", revoked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(
+                "the revoke callback must be dispatched to the main dispatcher, not the io thread (was on '$revokedOn')",
+                revokedOn!!.startsWith("test-main"),
+            )
+        } finally {
+            mainExec.shutdownNow()
+            ioExec.shutdownNow()
+        }
+    }
+
+    private fun awaitUntil(timeoutMs: Long, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+    }
+}
+
+private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
+    saf = object : SafAdapter {
+        override fun openApk() = Unit
+
+        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+            onPicked(PickDelivery(SourceSummary("com.foo", "Photos", resolvedLabel = "Photos"), File("/fake/photos.apk"), displayName = "Photos"))
+    },
+    installedApps = object : InstalledAppsAdapter {
+        override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+    },
+    installAdapter = object : InstallAdapter {
+        override fun install(
+            members: List<File>,
+            clonePackage: String,
+            intent: InstallIntent,
+            onResult: (InstallOutcome) -> Unit,
+        ) = onResult(InstallOutcome.Success)
+    },
+    output = output,
+    runPipeline = { spec, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
+    ioDispatcher = Dispatchers.Unconfined,
+    scope = CoroutineScope(Dispatchers.Unconfined),
+)
+
+private fun outerArtifactName(artifact: CloneArtifact): String = when (artifact) {
+    is CloneArtifact.SingleApk -> artifact.file.name
+    is CloneArtifact.ApksArchive -> artifact.file.name
+}
+
+private fun outerArtifactFile(artifact: CloneArtifact): File = when (artifact) {
+    is CloneArtifact.SingleApk -> artifact.file
+    is CloneArtifact.ApksArchive -> artifact.file
+}
