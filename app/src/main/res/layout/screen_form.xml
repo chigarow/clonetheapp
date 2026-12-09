@@ -50,13 +50,12 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
         <com.google.android.material.textfield.TextInputLayout
-            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            style="@style/AppOutlinedTextInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:hint="@string/hint_package"
-            app:hintTextColor="?attr/colorOnSurfaceVariant"
-            app:boxStrokeColor="?attr/colorOutline">
+            app:hintTextColor="?attr/colorOnSurfaceVariant">
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/edt_package"
                 android:layout_width="match_parent"
@@ -67,13 +66,12 @@
                 android:typeface="monospace" />
         </com.google.android.material.textfield.TextInputLayout>
         <com.google.android.material.textfield.TextInputLayout
-            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            style="@style/AppOutlinedTextInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:hint="@string/hint_label"
-            app:hintTextColor="?attr/colorOnSurfaceVariant"
-            app:boxStrokeColor="?attr/colorOutline">
+            app:hintTextColor="?attr/colorOnSurfaceVariant">
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/edt_label"
                 android:layout_width="match_parent"

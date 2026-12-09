@@ -35,6 +35,10 @@
         <item name="android:navigationBarColor">@color/background</item>
     </style>
 
+    <style name="AppOutlinedTextInput" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="boxStrokeColor">@color/form_field_stroke</item>
+    </style>
+
     <style name="AppTextButton" parent="Widget.Material3.Button.TextButton">
         <item name="android:textColor">@color/on_surface</item>
     </style>

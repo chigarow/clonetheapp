@@ -138,6 +138,32 @@ class UiResourceContractTest {
             for ((id, type) in controls) {
                 assertEquals(id, material + type, views.first { it.getAttributeNS(android, "id") == "@+id/$id" }.tagName)
             }
+            if (layout == "screen_form") {
+                for (id in listOf("edt_package", "edt_label")) {
+                    val field = views.first { it.getAttributeNS(android, "id") == "@+id/$id" }
+                    val container = field.parentNode as org.w3c.dom.Element
+                    assertEquals(material + "textfield.TextInputLayout", container.tagName)
+                    assertEquals("@style/AppOutlinedTextInput", container.getAttribute("style"))
+                    assertTrue("$id must not override the stateful stroke",
+                        !container.hasAttributeNS("http://schemas.android.com/apk/res-auto", "boxStrokeColor"))
+                }
+                val styles = parser.parse(File(resDir, "values/themes.xml")).getElementsByTagName("style")
+                val style = (0 until styles.length).map { styles.item(it) as org.w3c.dom.Element }
+                    .first { it.getAttribute("name") == "AppOutlinedTextInput" }
+                assertEquals("Widget.Material3.TextInputLayout.OutlinedBox", style.getAttribute("parent"))
+                val items = style.getElementsByTagName("item")
+                assertEquals("Keep error styling inherited from Material", 1, items.length)
+                assertEquals("boxStrokeColor", (items.item(0) as org.w3c.dom.Element).getAttribute("name"))
+                assertEquals("@color/form_field_stroke", items.item(0).textContent.trim())
+                val selector = parser.parse(File(resDir, "color/form_field_stroke.xml"))
+                assertEquals("selector", selector.documentElement.tagName)
+                val states = selector.getElementsByTagName("item")
+                val entries = (0 until states.length).map { states.item(it) as org.w3c.dom.Element }
+                assertEquals("?attr/colorPrimary", entries.first { it.getAttributeNS(android, "state_focused") == "true" }
+                    .getAttributeNS(android, "color"))
+                assertEquals("?attr/colorOutline", entries.last().getAttributeNS(android, "color"))
+                assertEquals("Default outline must apply when enabled and unfocused", 1, entries.last().attributes.length)
+            }
             for (view in views.filter { it.getAttributeNS(android, "id").substringAfter('/') in setOf("btn_cancel", "btn_cancel_run", "btn_new_clone") }) {
                 assertEquals("@style/AppTextButton", view.getAttribute("style"))
             }
