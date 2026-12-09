@@ -1,0 +1,472 @@
+package com.clonetheapp.ui
+
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.PopupMenu
+import android.widget.ProgressBar
+import android.widget.TextView
+import com.clonetheapp.R
+import com.clonetheapp.adapters.AndroidInstallAdapter
+import com.clonetheapp.adapters.AndroidKeyBackupManager
+import com.clonetheapp.adapters.AndroidOutputStore
+import com.clonetheapp.adapters.InstallAdapter
+import com.clonetheapp.adapters.InstalledPackageFacts
+import com.clonetheapp.adapters.PackageInstalledAppsAdapter
+import com.clonetheapp.adapters.SafSourceAdapter
+import com.clonetheapp.adapters.installedPackageFacts
+import com.clonetheapp.core.container.ApkSource
+import com.clonetheapp.core.container.CloneArtifact
+import com.clonetheapp.core.container.DeviceProfile
+import com.clonetheapp.core.container.MemberFacts
+import com.clonetheapp.core.container.MemberInspector
+import com.clonetheapp.core.error.CloneException
+import com.clonetheapp.core.error.ErrorCode
+import com.clonetheapp.core.keys.CloneKeyStore
+import com.clonetheapp.core.pipeline.ClonePipeline
+import com.clonetheapp.core.pipeline.CloneSpec
+import com.clonetheapp.preflight.InstallPreflight
+import com.clonetheapp.preflight.PreflightInstallAdapter
+import com.clonetheapp.preflight.PreflightProbe
+import com.clonetheapp.domain.CloneState
+import com.clonetheapp.domain.PackageNameValidator
+import com.clonetheapp.domain.SourceSummary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+/**
+ * Dark XML-Views shell. Renders one pinned screen per state family: sources
+ * (Idle), form (SourceReady/FormConfirmed/Running), result (InstallPending/
+ * Done/Failed). Task 12 wires the real adapters (SAF, installed capture,
+ * PackageInstaller + preflight, storage, key backup, ClonePipeline) at this
+ * composition root; the ViewModel keeps the T11 adapter seams.
+ */
+class MainActivity : AppCompatActivity() {
+
+    // FIX (T13 device gate): plain field initializers ran in the Activity
+    // constructor, BEFORE attachBaseContext, crashing on getCacheDir() /
+    // getSharedPreferences(); `by lazy` defers construction to first use in
+    // onCreate, when the base context is attached.
+    private val deviceProfile by lazy {
+        DeviceProfile(Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT, resources.displayMetrics.densityDpi)
+    }
+    private val realSaf by lazy { SafSourceAdapter(this, deviceProfile) }
+    private val realInstalled by lazy { PackageInstalledAppsAdapter(applicationContext) }
+    // A3: process-scoped preflight chain with applicationContext-only sinks; the
+    // retained VM can never keep a dead Activity alive through it, and recreation
+    // does not register a second status receiver.
+    private val installAdapter by lazy { AppInstallChain.get(applicationContext) }
+    private val output by lazy { AndroidOutputStore(this) }
+    private val keys by lazy { AndroidKeyBackupManager(this) }
+
+    private val pipeline = ClonePipeline(keyStore = { CloneKeyStore.loadOrCreate(keysDir()) })
+
+    // ponytail: the pipeline exposes no progress callback; wiring reports one
+    // stage boundary before the run. Upgrade = a progress seam in ClonePipeline.
+    private val realRun: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit) -> CloneArtifact =
+        { spec, binding, onProgress ->
+            withContext(Dispatchers.Default) {
+                onProgress(getString(R.string.stage_cloning), 15)
+                // B1: every run owns a unique scratch dir; two runs can never overwrite
+                // each other's staged members. The dir dies with the run (any terminal).
+                val scratch = newRunDir(cacheDir)
+                try {
+                    // A2: the binding comes FROM THE RETAINED VM; no Activity field
+                    // carried across recreation can lose the picked source.
+                    val source = binding?.file?.let { ApkSource.FileSource(it) }
+                        ?: binding?.installedPackage?.let { pkg -> realInstalled.captureInstalled(pkg, scratch) }
+                        ?: throw CloneException(ErrorCode.INPUT_UNREADABLE, member = "source", detail = "no clone source picked")
+                    val artifact = pipeline.run(source, spec, scratch, output.clonesDir(), deviceProfile)
+                    // A1/R3-10: split members live in the scratch that is about to die;
+                    // publish signed copies into a run-owned durable dir under cacheDir
+                    // (released on Done exit), never the user-visible clones dir.
+                    publishDurableArtifact(artifact, newDurableDir(cacheDir))
+                } finally {
+                    scratch.deleteRecursively()
+                }
+            }
+        }
+
+    private lateinit var vm: CloneViewModel
+    private var currentScreen = 0
+    private var boundSummary: SourceSummary? = null
+
+    private val installRequestCode = 4001
+
+    @Suppress("DEPRECATION") // custom non-config retention is the sanctioned plain-field pattern here
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val retained = lastCustomNonConfigurationInstance as? CloneViewModel
+        vm = retained ?: CloneViewModel(
+            saf = realSaf,
+            installedApps = realInstalled,
+            installAdapter = installAdapter,
+            output = output,
+            runPipeline = realRun,
+            scratchRoot = cacheDir,
+            // A11/R3-10: orphaned durable member batches (cacheDir) are never live.
+            durableRoot = cacheDir,
+        )
+        // B1: a recreated Activity adopts the live VM (state + running pipeline +
+        // pending install survive) and rebinds the Activity-bound seams to itself.
+        if (retained != null) retained.rebind(realSaf, output, realRun)
+        bindSinks()
+        render()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onRetainCustomNonConfigurationInstance(): Any = vm
+
+    override fun onDestroy() {
+        // A3: only a genuine finish tears the retained VM down; a configuration
+        // change keeps the live run and install across recreation.
+        if (!isChangingConfigurations) vm.dispose()
+        super.onDestroy()
+    }
+
+    private fun bindSinks() {
+        vm.onUpdate = { runOnUiThread { render() } }
+        // The VM marshals this to main; the store fires it from the io worker.
+        vm.onOutputRevoked = { AndroidOutputStore.revokedPrompt(this, output) }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            AndroidKeyBackupManager.REQUEST_PICK_BACKUP -> keys.onPicked(data?.data)
+            AndroidOutputStore.REQUEST_EXPORT -> output.onExportPicked(data?.data)
+            AndroidOutputStore.REQUEST_TREE -> output.onTreePicked(data?.data)
+            SafSourceAdapter.REQUEST_PICK_APK -> {
+                // F2 (round 2): only routing here; staging + mining run on the VM's io dispatcher.
+                vm.onPickDelivered(data?.data)
+            }
+            // Install sender result (OK/cancel) carries NO install truth: the
+            // typed outcome comes only from the adapter's status callback (T12).
+        }
+    }
+
+    private fun keysDir(): File = File(applicationContext.filesDir, "keys")
+
+    private fun screenFor(state: CloneState): Int = when (state) {
+        is CloneState.Idle -> R.layout.screen_sources
+        is CloneState.SourceReady, is CloneState.FormConfirmed, is CloneState.Running -> R.layout.screen_form
+        is CloneState.InstallPending, is CloneState.Done, is CloneState.Failed -> R.layout.screen_result
+    }
+
+    private fun render() {
+        val state = vm.state
+        val screen = screenFor(state)
+        if (screen != currentScreen) {
+            // FIX 4: any screen change drops the form binding, so re-picking the same
+            // source (or an installed set that changed in between) rebinds suggestions.
+            boundSummary = null
+            currentScreen = screen
+            setContentView(screen)
+            wire(screen)
+        }
+        when (screen) {
+            R.layout.screen_sources -> Unit
+            R.layout.screen_form -> renderForm(state)
+            else -> renderResult(state)
+        }
+        if (vm.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun wire(screen: Int) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val baseLeft = root.paddingLeft
+        val baseTop = root.paddingTop
+        val baseRight = root.paddingRight
+        val baseBottom = root.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                baseLeft + bars.left,
+                baseTop + bars.top,
+                baseRight + bars.right,
+                baseBottom + maxOf(bars.bottom, ime.bottom),
+            )
+            insets
+        }
+        if (root.isAttachedToWindow) {
+            ViewCompat.requestApplyInsets(root)
+        } else {
+            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    view.removeOnAttachStateChangeListener(this)
+                    ViewCompat.requestApplyInsets(view)
+                }
+
+                override fun onViewDetachedFromWindow(view: View) = Unit
+            })
+        }
+        when (screen) {
+            R.layout.screen_sources -> {
+                findViewById<Button>(R.id.btn_pick_file).setOnClickListener { vm.pickApkFile() }
+                findViewById<Button>(R.id.btn_choose_app).setOnClickListener { showInstalledApps() }
+                findViewById<View>(R.id.btn_overflow).setOnClickListener { anchor -> showOverflow(anchor) }
+            }
+            R.layout.screen_form -> {
+                findViewById<Button>(R.id.btn_confirm).setOnClickListener { confirmForm() }
+                findViewById<Button>(R.id.btn_cancel).setOnClickListener { vm.cancel() }
+                findViewById<Button>(R.id.btn_cancel_run).setOnClickListener { vm.cancel() }
+            }
+            else -> {
+                findViewById<Button>(R.id.btn_install).setOnClickListener { vm.install() }
+                findViewById<Button>(R.id.btn_keep).setOnClickListener { vm.keep() }
+                findViewById<Button>(R.id.btn_export).setOnClickListener { vm.export() }
+                findViewById<Button>(R.id.btn_new_clone).setOnClickListener { vm.cancel() }
+            }
+        }
+    }
+
+    private fun renderForm(state: CloneState) {
+        val form = findViewById<View>(R.id.form_panel)
+        val progress = findViewById<View>(R.id.progress_panel)
+        when (state) {
+            is CloneState.SourceReady -> {
+                form.visibility = View.VISIBLE
+                progress.visibility = View.GONE
+                if (boundSummary != state.summary) {
+                    boundSummary = state.summary
+                    findViewById<TextView>(R.id.txt_source_name).text = state.summary.labelBase
+                    findViewById<TextView>(R.id.txt_source_pkg).text = state.summary.originalPackage
+                    findViewById<EditText>(R.id.edt_package).setText(state.suggestedPackage)
+                    findViewById<EditText>(R.id.edt_label).setText(state.suggestedLabel)
+                    findViewById<CheckBox>(R.id.chk_keep_label).isChecked = false
+                }
+            }
+            is CloneState.FormConfirmed -> {
+                form.visibility = View.GONE
+                progress.visibility = View.VISIBLE
+                bindProgress(0, getString(R.string.running))
+            }
+            is CloneState.Running -> {
+                form.visibility = View.GONE
+                progress.visibility = View.VISIBLE
+                bindProgress(state.progressPct, state.stage)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun bindProgress(pct: Int, stage: String) {
+        findViewById<ProgressBar>(R.id.progress_bar).apply {
+            isIndeterminate = false
+            max = 100
+            progress = pct
+        }
+        findViewById<TextView>(R.id.txt_stage).text = getString(R.string.stage_line, stage, pct)
+    }
+
+    private fun confirmForm() {
+        val pkg = findViewById<EditText>(R.id.edt_package).text.toString().trim()
+        val label = findViewById<EditText>(R.id.edt_label).text.toString().trim()
+        val keep = findViewById<CheckBox>(R.id.chk_keep_label).isChecked
+        if (!PackageNameValidator.isValid(pkg)) {
+            findViewById<TextView>(R.id.txt_form_error).text = getString(R.string.invalid_package)
+            return
+        }
+        findViewById<TextView>(R.id.txt_form_error).text = ""
+        vm.submit(pkg, label, keep)
+    }
+
+    private fun renderResult(state: CloneState) {
+        val title = findViewById<TextView>(R.id.txt_result_title)
+        val block = findViewById<TextView>(R.id.txt_result_block)
+        val storage = findViewById<TextView>(R.id.txt_result_storage)
+        val artifactView = findViewById<TextView>(R.id.txt_result_artifact)
+        val installProgress = findViewById<View>(R.id.progress_install)
+        val buttons = listOf(R.id.btn_install, R.id.btn_keep, R.id.btn_export).map { findViewById<Button>(it) }
+        installProgress.visibility = View.GONE
+        block.visibility = View.GONE
+        storage.visibility = View.GONE
+        when (state) {
+            is CloneState.InstallPending -> {
+                title.setText(R.string.installing)
+                buttons.forEach { it.visibility = View.VISIBLE; it.isEnabled = false }
+                // Completion is outcome-driven only: render may LAUNCH the pending sender,
+                // never invent events. A null sender (pre-outcome) just keeps rendering.
+                // A4: the consumed flag lives in the retained VM, so rotation neither
+                // relaunches a one-shot sender nor leaks a launch exception.
+                installLaunchAction(vm.state, vm.installActionConsumed)?.let { sender ->
+                    vm.markInstallActionLaunched()
+                    runCatching { startIntentSenderForResult(sender, installRequestCode, null, 0, 0, 0) }
+                        .onFailure { vm.installActionLaunchFailed() }
+                }
+            }
+            is CloneState.Done -> {
+                title.setText(R.string.result_ready)
+                buttons.forEach { it.visibility = View.VISIBLE; it.isEnabled = true }
+                // B6: an export pick in flight keeps its control disabled until the callback.
+                findViewById<Button>(R.id.btn_export).isEnabled = !vm.exportInFlight
+                // A10: additive "(verified installed)" suffix; the 42 err_* strings are untouched.
+                artifactView.text = doneArtifactLine(
+                    artifactLine(state.artifact),
+                    state.installReconciled,
+                    getString(R.string.install_verified),
+                )
+                // A7/R3-6: a storage failure keeps Done and surfaces its typed code; the
+                // install blocker renders on its own line so neither hides the other.
+                // ponytail: getIdentifier over a generated 42-entry string map; a
+                // static when-map is only worth it if lint ever flags this site.
+                fun codeText(code: com.clonetheapp.core.error.ErrorCode) =
+                    getString(resources.getIdentifier("err_${code.name}", "string", packageName))
+                val (installCode, storageCode) = doneBlockCodes(state.installBlockedBy, vm.storageError)
+                installCode?.let { block.text = codeText(it); block.visibility = View.VISIBLE }
+                storageCode?.let { storage.text = codeText(it); storage.visibility = View.VISIBLE }
+            }
+            is CloneState.Failed -> {
+                title.setText(R.string.result_failed)
+                buttons.forEach { it.visibility = View.GONE }
+                artifactView.text = ""
+                block.text = listOf(getString(resources.getIdentifier("err_${state.code.name}", "string", packageName)), state.member?.let { "($it)" } ?: "")
+                    .joinToString(" ")
+                    .trim()
+                block.visibility = View.VISIBLE
+            }
+            else -> Unit
+        }
+    }
+
+    private fun artifactLine(artifact: CloneArtifact): String = when (artifact) {
+        is CloneArtifact.SingleApk -> artifact.file.path
+        is CloneArtifact.ApksArchive -> getString(R.string.apks_line, artifact.file.path, artifact.members.size)
+    }
+
+    private fun showInstalledApps() {
+        InstalledAppPicker(this, vm.listInstalled()) { entry -> vm.chooseInstalled(entry) }.show()
+    }
+
+    private fun showOverflow(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(getString(R.string.key_backup)).setOnMenuItemClickListener {
+                KeyBackupDialog.show(this@MainActivity, keys)
+                true
+            }
+            // Council B3: first-use output-folder affordance, mirroring the key-backup entry.
+            menu.add(getString(R.string.output_folder)).setOnMenuItemClickListener {
+                vm.chooseOutputFolder()
+                true
+            }
+            show()
+        }
+    }
+}
+
+/**
+ * The ONE process-scoped install chain. A3: its probe and sinks hold only the
+ * application context / main looper, so a destroyed Activity is never retained,
+ * and recreation never registers a second status receiver.
+ */
+internal object AppInstallChain {
+    @Volatile private var adapter: InstallAdapter? = null
+
+    fun get(appContext: Context): InstallAdapter = adapter ?: synchronized(this) {
+        adapter ?: build(appContext.applicationContext).also { adapter = it }
+    }
+
+    private fun build(appContext: Context): InstallAdapter = PreflightInstallAdapter(
+        InstallPreflight(),
+        { members, clonePackage -> preflightProbe(appContext, members, clonePackage) },
+        AndroidInstallAdapter(appContext),
+        PreflightSinks::offMain,
+        PreflightSinks::onMain,
+    )
+}
+
+/** A3: app-scoped preflight sinks; neither captures an Activity. */
+private object PreflightSinks {
+    private val main = Handler(Looper.getMainLooper())
+
+    fun offMain(runnable: Runnable) {
+        Thread(runnable, "install-preflight").apply { isDaemon = true }.start()
+    }
+
+    fun onMain(runnable: Runnable) {
+        main.post(runnable)
+    }
+}
+
+/**
+ * Platform probe for PreflightInstallAdapter: base-member facts (T2
+ * MemberInspector over the built members), free data bytes, and the
+ * installed clone's version/signer match. A null probe (unreadable members)
+ * fails closed in the adapter as a typed INPUT_UNREADABLE blocker.
+ */
+internal fun preflightProbe(context: Context, members: List<File>, clonePackage: String): PreflightProbe? = runCatching {
+    // B5: EVERY platform surprise (empty signing history, a throwing PM stub,
+    // StatFs) maps to the null probe the adapter types as INPUT_UNREADABLE;
+    // nothing may kill the probe thread and leave InstallPending stuck.
+    val inspector = MemberInspector()
+    val base: MemberFacts? = try {
+        members.asSequence().map { inspector.inspect(it) }.firstOrNull { it.splitName == null }
+    } catch (e: CloneException) {
+        null // the session's platform parse will type the real failure
+    }
+    probeFrom(
+        base = base,
+        deviceApi = Build.VERSION.SDK_INT,
+        freeBytes = android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes,
+        installed = platformInstalledFacts(context, clonePackage),
+    )
+}.getOrNull()
+
+/** B5/A6: installed facts for the preflight probe; null when the package is absent. */
+internal fun platformInstalledFacts(context: Context, clonePackage: String): InstalledFacts? {
+    val facts: InstalledPackageFacts = installedPackageFacts(context.packageManager, clonePackage) ?: return null
+    return InstalledFacts(facts.versionCode, facts.signerKeyId, facts.hasMultipleSigners)
+}
+
+/**
+ * The ONLY install launch path from render: returns the pending sender when a
+ * not-yet-consumed InstallPending carries one, else null. Render never calls
+ * installActionCompleted(); completion comes only from adapter outcomes
+ * (onResult) and the launcher result.
+ */
+internal fun installLaunchAction(state: CloneState, consumed: Boolean): android.content.IntentSender? =
+    if (state is CloneState.InstallPending && !consumed) state.intentSender else null
+
+/** B5: installed-clone facts; [signerKeyId] null = unknown (empty history / multiple signers). */
+internal data class InstalledFacts(val versionCode: Long?, val signerKeyId: String?, val hasMultipleSigners: Boolean)
+
+/**
+ * B5: pure probe assembly from already-gathered platform facts (JVM-testable).
+ * A null [base] fails closed as the null probe; an absent package is a normal
+ * probe with unknown signer/version.
+ */
+internal fun probeFrom(base: MemberFacts?, deviceApi: Int, freeBytes: Long, installed: InstalledFacts?): PreflightProbe? {
+    val facts = base ?: return null
+    val signerMatches = installed?.takeUnless { it.hasMultipleSigners }?.signerKeyId?.let { it == facts.signerCertSha256 }
+    return PreflightProbe(
+        facts = facts,
+        deviceApi = deviceApi,
+        freeBytes = freeBytes,
+        installedSignerMatches = signerMatches,
+        installedVersionCode = installed?.versionCode,
+        newVersionCode = facts.versionCode,
+        revisions = null, // the installed revisionCode is not publicly readable
+    )
+}
+
+/** B1: unique per-run scratch under the cache dir; UUID names keep overlapping runs disjoint. */
+internal fun newRunDir(cacheDir: File): File =
+    File(cacheDir, "pipeline-run-" + UUID.randomUUID()).apply { mkdirs() }

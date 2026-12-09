@@ -1,0 +1,350 @@
+package com.clonetheapp.ui
+
+import com.clonetheapp.adapters.AppEntry
+import com.clonetheapp.adapters.ExportOutcome
+import com.clonetheapp.adapters.InstallAdapter
+import com.clonetheapp.adapters.InstallIntent
+import com.clonetheapp.adapters.InstallOutcome
+import com.clonetheapp.adapters.InstalledAppsAdapter
+import com.clonetheapp.adapters.OutputStore
+import com.clonetheapp.adapters.PickDelivery
+import com.clonetheapp.adapters.SafAdapter
+import com.clonetheapp.core.container.CloneArtifact
+import com.clonetheapp.core.error.CloneException
+import com.clonetheapp.core.error.ErrorCode
+import com.clonetheapp.core.pipeline.CloneSpec
+import com.clonetheapp.domain.CloneState
+import com.clonetheapp.domain.SourceSummary
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * B1 (bug hunt): a recreated Activity must retain the live ViewModel and rebind
+ * every platform seam to the new Activity; each pipeline run gets its own
+ * scratch directory so overlapping runs can never overwrite staged members.
+ *
+ * Round 2 fixes: A1 split members are published outside the run scratch and
+ * released when Done exits; A2 the source binding lives in the retained VM;
+ * A11 stale run scratch is swept at VM init; A10 the reconciled install is
+ * visible in the Done rendering input.
+ */
+class MainActivityWiringTest {
+
+    private companion object {
+        val summary = SourceSummary("com.foo", "Photos", resolvedLabel = "Photos")
+        val firstRun = CloneArtifact.SingleApk(File("/fake/first.apk"))
+        val secondRun = CloneArtifact.SingleApk(File("/fake/second.apk"))
+        val stagedPick = File("/fake/photos.apk")
+    }
+
+    private class FakeSaf : SafAdapter {
+        override fun openApk() = Unit
+
+        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+            onPicked(PickDelivery(summary, stagedPick, displayName = "Photos"))
+    }
+
+    private class FakeInstalled : InstalledAppsAdapter {
+        override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+    }
+
+    private class FakeInstall : InstallAdapter {
+        override fun install(
+            members: List<File>,
+            clonePackage: String,
+            intent: InstallIntent,
+            onResult: (InstallOutcome) -> Unit,
+        ) = onResult(InstallOutcome.Success())
+    }
+
+    private val fakeOutput = object : OutputStore {
+        override fun keep(artifact: CloneArtifact): List<File> = listOf(
+            when (artifact) {
+                is CloneArtifact.SingleApk -> artifact.file
+                is CloneArtifact.ApksArchive -> artifact.file
+            },
+        )
+
+        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
+    }
+
+    private class QueuingDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+            queue += block
+        }
+
+        fun flush() {
+            while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+    }
+
+    private fun newVm(
+        run: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact,
+        scratchRoot: File? = null,
+        durableRoot: File? = null,
+        releaseArtifact: (CloneArtifact) -> Unit = {},
+        io: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Unconfined,
+    ) = CloneViewModel(
+        saf = FakeSaf(),
+        installedApps = FakeInstalled(),
+        installAdapter = FakeInstall(),
+        output = fakeOutput,
+        runPipeline = run,
+        ioDispatcher = io,
+        scope = CoroutineScope(Dispatchers.Unconfined),
+        releaseArtifact = releaseArtifact,
+        scratchRoot = scratchRoot,
+        durableRoot = durableRoot,
+    )
+
+    private fun CloneViewModel.pickSource() {
+        pickApkFile()
+        onPickDelivered("content://setup")
+    }
+
+    @Test
+    fun `every run allocates its own scratch directory`() {
+        val cache = Files.createTempDirectory("run-scratch").toFile()
+        val first = newRunDir(cache)
+        val second = newRunDir(cache)
+        assertNotEquals("two runs must not share a scratch dir", first, second)
+        assertTrue("scratch dirs live under the cache dir", first.path.startsWith(cache.path))
+    }
+
+    @Test
+    fun `retained vm keeps the live run and rebinds to the new sink`() {
+        val gate = CompletableDeferred<CloneArtifact>()
+        var rebindRuns = 0
+        val vm = newVm(run = { _, _, _ -> gate.await() })
+        var oldSinkCalls = 0
+        vm.onUpdate = { oldSinkCalls++ }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertTrue("the run must be live before the recreation", vm.state is CloneState.Running || vm.state is CloneState.FormConfirmed)
+        val callsBeforeRecreate = oldSinkCalls
+
+        // Simulated configuration change: the SAME VM instance is retained, and the
+        // shell rebinds every seam to the new Activity's instances + new sinks.
+        vm.rebind(FakeSaf(), fakeOutput) { _, _, _ ->
+            rebindRuns++
+            secondRun
+        }
+        val newSink = mutableListOf<CloneState>()
+        vm.onUpdate = { newSink += vm.state }
+
+        gate.complete(firstRun) // the pre-recreation run finishes after the rebind
+        assertEquals("the live run survives the recreation", CloneState.Done(firstRun, null), vm.state)
+        assertEquals(CloneState.Done(firstRun, null), newSink.last())
+        assertEquals("the destroyed Activity's sink must stop receiving updates", callsBeforeRecreate, oldSinkCalls)
+
+        vm.cancel()
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals("a post-rebind run uses the new Activity's pipeline seam", CloneState.Done(secondRun, null), vm.state)
+        assertEquals(1, rebindRuns)
+    }
+
+    // --- A1: split members must outlive the per-run scratch ---
+
+    @Test
+    fun `split members are published outside the run scratch and survive its deletion`() {
+        val scratch = Files.createTempDirectory("publish-scratch").toFile()
+        val base = File(scratch, "signed-0.apk").apply { writeText("base") }
+        val split = File(scratch, "signed-1.apk").apply { writeText("split") }
+        val outDir = Files.createTempDirectory("publish-out").toFile()
+        val outer = File(outDir, "Photos.apks").apply { writeText("archive") }
+        val durableDir = File(outDir, APKS_MEMBERS_PREFIX + "run1")
+
+        val published = publishDurableArtifact(CloneArtifact.ApksArchive(outer, listOf(base, split)), durableDir)
+        scratch.deleteRecursively() // the run finally
+
+        val members = (published as CloneArtifact.ApksArchive).members
+        assertEquals("durable copies carry the signed bytes", listOf("base", "split"), members.map { it.readText() })
+        assertTrue("no installable member may stay in the deleted scratch", members.none { it.path.startsWith(scratch.path) })
+        assertTrue("the members must live under the durable dir", members.all { it.parentFile == durableDir })
+        assertEquals("the outer archive stays the pipeline's published file", outer, published.file)
+
+        deleteDurableMembers(published)
+        assertFalse("Done exit releases the durable member dir", durableDir.exists())
+        assertTrue("the outer artifact is not a durable-members casualty", outer.exists())
+    }
+
+    @Test
+    fun `single apk artifact is published unchanged`() {
+        val apk = File("/fake/clones/Photos.apk")
+        assertEquals(CloneArtifact.SingleApk(apk), publishDurableArtifact(CloneArtifact.SingleApk(apk), File("/unused")))
+    }
+
+    @Test
+    fun `durable publish failure is a typed storage failure`() {
+        val blocker = Files.createTempFile("durable-blocker", ".bin").toFile()
+        val member = Files.createTempFile("durable-src", ".apk").toFile().apply { writeText("base") }
+        val archive = CloneArtifact.ApksArchive(File("/fake/out.apks"), listOf(member))
+        val failure = runCatching { publishDurableArtifact(archive, File(blocker, "members")) }.exceptionOrNull()
+        assertTrue("a failed member publish must be typed, never a raw IOException", failure is CloneException)
+        assertEquals(ErrorCode.OUTPUT_WRITE_FAILED, (failure as CloneException).code)
+    }
+
+    @Test
+    fun `mid copy failure leaves no partial durable dir`() {
+        val root = Files.createTempDirectory("durable-partial").toFile()
+        val durable = File(root, APKS_MEMBERS_PREFIX + "run")
+        val copyable = File(root, "copyable.apk").apply { writeText("base") }
+        val missing = File(root, "missing.apk") // never created: copyTo throws mid-batch
+        val archive = CloneArtifact.ApksArchive(File(root, "out.apks"), listOf(copyable, missing))
+
+        val failure = runCatching { publishDurableArtifact(archive, durable) }.exceptionOrNull()
+
+        assertTrue(failure is CloneException)
+        assertEquals(ErrorCode.OUTPUT_WRITE_FAILED, (failure as CloneException).code)
+        assertFalse("R3-8: a mid-copy failure must not leave a partial member dir", durable.exists())
+    }
+
+    @Test
+    fun `durable copies are deleted when the done screen exits`() {
+        val outDir = Files.createTempDirectory("done-release").toFile()
+        val durable = File(outDir, APKS_MEMBERS_PREFIX + "run").apply { mkdirs() }
+        val base = File(durable, "base.apk").apply { writeText("b") }
+        val archive = CloneArtifact.ApksArchive(File(outDir, "Photos.apks").apply { writeText("a") }, listOf(base))
+        val vm = newVm({ _, _, _ -> archive }, releaseArtifact = ::deleteDurableMembers)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertTrue(vm.state is CloneState.Done)
+        assertTrue("durable members live until Done exits", base.exists())
+
+        vm.cancel()
+        assertFalse("Done exit must release the durable members", durable.exists())
+    }
+
+    // --- A2: the picked source binding lives in the retained VM ---
+
+    @Test
+    fun `picked source binding survives recreation and drives the next run`() {
+        val bindings = mutableListOf<CloneSourceBinding?>()
+        val vm = newVm({ _, binding, _ -> bindings += binding; firstRun })
+        vm.pickSource() // FakeSaf delivers its own staged file
+
+        // Simulated recreation: the retained VM is rebound to new Activity seams.
+        // No Activity field carries the source; the binding must already be in the VM.
+        vm.rebind(FakeSaf(), fakeOutput) { _, binding, _ ->
+            bindings += binding
+            secondRun
+        }
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+
+        val binding = bindings.single() ?: error("the run must receive the retained source binding")
+        assertEquals("the retained binding carries the delivered staged file", stagedPick, binding.file)
+        assertEquals(null, binding.installedPackage)
+    }
+
+    @Test
+    fun `installed app choice binds the package identity in the vm`() {
+        val bindings = mutableListOf<CloneSourceBinding?>()
+        val vm = newVm({ _, binding, _ -> bindings += binding; firstRun })
+        vm.chooseInstalled(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val binding = bindings.single()!!
+        assertEquals("com.foo", binding.installedPackage)
+        assertEquals(null, binding.file)
+    }
+
+    // --- A11: stale run scratch is swept at startup ---
+
+    @Test
+    fun `startup sweep removes stale run dirs and keeps live plus unrelated dirs`() {
+        val cache = Files.createTempDirectory("run-sweep").toFile()
+        val stale = File(cache, "pipeline-run-stale").apply {
+            mkdirs()
+            File(this, "leftover").writeText("x")
+            setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
+        }
+        val staleMembers = File(cache, APKS_MEMBERS_PREFIX + "old").apply {
+            mkdirs()
+            setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
+        }
+        // The pre-B1 fixed name from t5-b1a-residual-run.txt.
+        val legacy = File(cache, "pipeline-run").apply {
+            mkdirs()
+            setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
+        }
+        val live = newRunDir(cache)
+        val unrelated = File(cache, "picks").apply { mkdirs() }
+
+        val removed = sweepStaleRunDirs(cache, System.currentTimeMillis())
+
+        assertEquals("only the stale run-owned dirs are swept", 3, removed)
+        assertFalse(stale.exists())
+        assertFalse(staleMembers.exists())
+        assertFalse("the legacy fixed-name scratch is swept too", legacy.exists())
+        assertTrue("a dir owned by the current process is never swept", live.exists())
+        assertTrue("unrelated cache dirs are never touched", unrelated.exists())
+    }
+
+    @Test
+    fun `vm construction never sweeps on the main thread and the queued sweep still runs`() {
+        val cache = Files.createTempDirectory("vm-sweep").toFile()
+        val stale = File(cache, "pipeline-run-dead").apply {
+            mkdirs()
+            setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
+        }
+        val io = QueuingDispatcher()
+        newVm({ _, _, _ -> firstRun }, scratchRoot = cache, io = io)
+        assertTrue("R3-7: construction (onCreate) must not do disk work", stale.exists())
+        io.flush()
+        assertFalse("R3-7: the sweep still happens, just off main", stale.exists())
+    }
+
+    @Test
+    fun `vm init sweeps a stale durable member batch`() {
+        val durable = Files.createTempDirectory("vm-durable-sweep").toFile()
+        val stale = File(durable, APKS_MEMBERS_PREFIX + "dead").apply {
+            mkdirs()
+            setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
+        }
+        val io = QueuingDispatcher()
+        newVm({ _, _, _ -> firstRun }, durableRoot = durable, io = io)
+        io.flush()
+        assertFalse("A11: a dead process's durable batch is never live", stale.exists())
+    }
+
+    @Test
+    fun `durable member batches are rooted under cache and never the user store`() {
+        val cache = Files.createTempDirectory("durable-root").toFile()
+        val durable = newDurableDir(cache)
+        assertEquals("R3-10: the member root lives in cacheDir", cache, durable.parentFile)
+        assertTrue(durable.name.startsWith(APKS_MEMBERS_PREFIX))
+        assertNotEquals("each run gets its own batch", durable.name, newDurableDir(cache).name)
+    }
+
+    @Test
+    fun `done renders the install blocker and the storage failure side by side`() {
+        assertEquals(
+            "R3-6: neither blocker may hide the other",
+            ErrorCode.INSTALL_SESSION_FAILED to ErrorCode.OUTPUT_WRITE_FAILED,
+            doneBlockCodes(ErrorCode.INSTALL_SESSION_FAILED, ErrorCode.OUTPUT_WRITE_FAILED),
+        )
+        assertEquals(null to ErrorCode.OUTPUT_WRITE_FAILED, doneBlockCodes(null, ErrorCode.OUTPUT_WRITE_FAILED))
+        assertEquals(ErrorCode.INSTALL_SESSION_FAILED to null, doneBlockCodes(ErrorCode.INSTALL_SESSION_FAILED, null))
+        assertEquals(null to null, doneBlockCodes(null, null))
+    }
+
+    // --- A10: the reconciled install is visible in the Done rendering input ---
+
+    @Test
+    fun `reconciled suffix renders on the done artifact line`() {
+        assertEquals(
+            "/fake/Photos.apks (2 members) (verified installed)",
+            doneArtifactLine("/fake/Photos.apks (2 members)", reconciled = true, verifiedSuffix = "(verified installed)"),
+        )
+        assertEquals("/fake/Photos.apks (2 members)", doneArtifactLine("/fake/Photos.apks (2 members)", reconciled = false, verifiedSuffix = "(verified installed)"))
+    }
+}
