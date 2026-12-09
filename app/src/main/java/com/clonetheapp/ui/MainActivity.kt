@@ -4,7 +4,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -19,7 +18,6 @@ import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.clonetheapp.R
-import com.clonetheapp.adapters.AppEntry
 import com.clonetheapp.adapters.AndroidInstallAdapter
 import com.clonetheapp.adapters.AndroidKeyBackupManager
 import com.clonetheapp.adapters.AndroidOutputStore
@@ -391,16 +389,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showInstalledApps() {
-        val entries = vm.listInstalled()
-        AlertDialog.Builder(this)
-            .setTitle(R.string.choose_installed)
-            .setItems(entries.map { "${it.label} (${it.packageName})" }.toTypedArray()) { _, which ->
-                pipelineInstalledPkg = entries[which].packageName
-                pipelineSource = null
-                vm.chooseInstalled(entries[which])
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        InstalledAppPicker(this, vm.listInstalled()) { entry ->
+            pipelineInstalledPkg = entry.packageName
+            pipelineSource = null
+            vm.chooseInstalled(entry)
+        }.show()
     }
 
     private fun showOverflow(anchor: View) {

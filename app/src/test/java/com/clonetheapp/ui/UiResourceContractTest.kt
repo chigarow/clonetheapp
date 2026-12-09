@@ -108,6 +108,8 @@ class UiResourceContractTest {
             "screen_form" to setOf("txt_form_title", "form_panel", "txt_source_name", "txt_source_pkg", "edt_package", "edt_label", "chk_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run"),
             "screen_result" to setOf("txt_result_title", "txt_result_artifact", "txt_result_block", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
             "dialog_key_backup" to setOf("edt_export_passphrase", "btn_export_key", "edt_import_passphrase", "btn_import_key"),
+            "dialog_app_picker" to setOf("edt_search", "list_apps", "txt_picker_empty"),
+            "row_installed_app" to setOf("img_app_icon", "txt_app_label", "txt_app_subtitle", "txt_app_split_badge"),
         )
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder()
@@ -168,6 +170,17 @@ class UiResourceContractTest {
                 assertEquals("@style/AppTextButton", view.getAttribute("style"))
             }
         }
+    }
+
+    @Test fun `picker typed search disables fullscreen IME extraction`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val elements = parser.parse(File(resDir, "layout/dialog_app_picker.xml")).getElementsByTagName("*")
+        val search = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+            .first { it.getAttributeNS(android, "id") == "@+id/edt_search" }
+        assertEquals("com.google.android.material.textfield.TextInputEditText", search.tagName)
+        assertTrue(search.getAttributeNS(android, "imeOptions").split('|').contains("flagNoExtractUi"))
     }
 
     @Test fun `pinned screen layouts exist`() {

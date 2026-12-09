@@ -3,6 +3,10 @@
     <string name="sources_hint">Pick an APK file or choose an installed app to clone it.</string>
     <string name="pick_apk_file">Pick an APK file</string>
     <string name="choose_installed">Choose an installed app</string>
+    <string name="search_hint">Search apps</string>
+    <string name="picker_empty">No installed apps match.</string>
+    <string name="app_subtitle_versioned">%1$s • v%2$s</string>
+    <string name="app_split_badge">split</string>
     <string name="overflow_glyph">⋮</string>
     <string name="more_options">More options</string>
     <string name="key_backup">Key backup</string>

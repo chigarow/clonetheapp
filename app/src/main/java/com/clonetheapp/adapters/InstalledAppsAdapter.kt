@@ -1,6 +1,7 @@
 package com.clonetheapp.adapters
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import com.clonetheapp.core.container.ApkSource
 import com.clonetheapp.core.error.CloneException
@@ -37,6 +38,33 @@ internal fun uniqueNames(names: List<String>): List<String> {
         taken += candidate
         candidate
     }
+}
+
+/**
+ * Installed-app picker filter: literal, case-insensitive substring over the
+ * label and package name. A blank or whitespace-only query restores the full
+ * list unchanged (order preserved); the query is never regex-compiled.
+ */
+internal fun filterAppEntries(entries: List<AppEntry>, query: String): List<AppEntry> =
+    if (query.isBlank()) {
+        entries
+    } else {
+        entries.filter {
+            it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true)
+        }
+    }
+
+/**
+ * Typed capture fix (plan Task 3 Step 5): a package that vanished between the
+ * picker listing and the run is SOURCE_CHANGED_DURING_CAPTURE, never a raw
+ * NameNotFoundException. [lookup] is injectable for the JVM test.
+ */
+internal fun capturePaths(pkg: String, lookup: (String) -> ApplicationInfo?): List<File> {
+    val app = lookup(pkg)
+        ?: throw CloneException(SOURCE_CHANGED_DURING_CAPTURE, member = pkg, detail = "package not installed")
+    val paths = listOfNotNull(app.sourceDir, *app.splitSourceDirs.orEmpty())
+    if (paths.isEmpty()) throw CloneException(SOURCE_CHANGED_DURING_CAPTURE, member = pkg, detail = "no source paths")
+    return paths.map(::File)
 }
 
 /** One captured source file's identity for the post-copy re-stat. */
@@ -104,9 +132,14 @@ class PackageInstalledAppsAdapter(private val context: Context) : InstalledAppsA
     }
 
     override fun captureInstalled(pkg: String, workDir: File): ApkSource {
-        val app = context.packageManager.getApplicationInfo(pkg, 0)
-        val paths = listOfNotNull(app.sourceDir, *app.splitSourceDirs.orEmpty())
-        if (paths.isEmpty()) throw CloneException(SOURCE_CHANGED_DURING_CAPTURE, member = pkg, detail = "no source paths")
-        return InstalledAppCapture.capture(pkg, paths.map(::File), workDir)
+        val pm = context.packageManager
+        val paths = capturePaths(pkg) { name ->
+            try {
+                pm.getApplicationInfo(name, 0)
+            } catch (e: PackageManager.NameNotFoundException) {
+                null // typed by capturePaths, never leaked raw
+            }
+        }
+        return InstalledAppCapture.capture(pkg, paths, workDir)
     }
 }
