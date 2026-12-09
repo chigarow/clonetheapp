@@ -14,7 +14,7 @@ clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity,
 - **Real cloning, not copying**: package name, label, authorities, permissions, task affinity and component names are rewritten through an allowlisted binary-manifest patcher; everything else is preserved byte-for-byte
 - **Install-ready output**: every member is rebuilt (16 KiB `.so` / 4-byte `resources.arsc` alignment), signed (v2 + v3, plus v1 when needed), and verified before Install, Export or Keep is offered
 - **Re-installable exports**: keep or export clones as flat `.apks` archives that reinstall unchanged (and install in [SAI](https://github.com/Aefyr/SAI))
-- **Lightweight**: Kotlin + coroutines, no AndroidX today; AOSP `apksig` and `apkzlib` plus their required runtime closures only (the UI revamp adds com.google.android.material + androidx.appcompat; the resolved graph is recorded in `docs/notes/delivery-evidence.md`)
+- **Lightweight**: Kotlin + coroutines, Material Components `1.14.0` + AppCompat `1.8.0` with their required AndroidX closure, and AOSP `apksig` + `apkzlib` runtime closures only (resolved graph and APK size delta in `docs/notes/delivery-evidence.md`)
 - **Dark-only UI** with auto-suggested names (`com.foo` -> `com.foo2`, "Photos 2") and a keep-screen-on progress screen
 
 ## How it works
