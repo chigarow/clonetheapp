@@ -2,6 +2,7 @@ package com.clonetheapp.ui
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
+import android.text.Editable
 import android.view.LayoutInflater
 import android.widget.Button
 import android.widget.EditText
@@ -9,6 +10,15 @@ import android.widget.Toast
 import com.clonetheapp.R
 import com.clonetheapp.adapters.CANCELED_PICK_DETAIL
 import com.clonetheapp.adapters.KeyBackupManager
+
+/**
+ * B8/A13: read the field straight into a CharArray via the Editable's GetChars
+ * API, with no intermediate String for the manager to outlive.
+ * Residual: the IME and the Editable's own backing storage are framework-owned
+ * and may retain their own copies; this removes only the app-built String.
+ */
+internal fun Editable.toSecretChars(): CharArray =
+    CharArray(length).also { getChars(0, length, it, 0) }
 
 /**
  * Reachable key-backup entry point (spec section 5 v1 UI): export with a

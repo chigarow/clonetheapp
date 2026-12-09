@@ -36,6 +36,7 @@
     <string name="export_archive">Export archive</string>
     <string name="start_over">Start over</string>
     <string name="apks_line">%1$s (%2$d members)</string>
+    <string name="install_verified">(verified installed)</string>
     <string name="err_INPUT_UNREADABLE">Cannot read the input.</string>
     <string name="err_UNKNOWN_CONTAINER_LAYOUT">The container layout is not recognized.</string>
     <string name="err_UNSUPPORTED_CONTAINER_SCHEMA">The container schema is not supported.</string>

@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import com.clonetheapp.R
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
+import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.error.ErrorCode.INSUFFICIENT_STORAGE
 import com.clonetheapp.core.error.ErrorCode.OUTPUT_WRITE_FAILED
 import java.io.File
@@ -18,13 +19,26 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
+/**
+ * A7: of the 42 taxonomy codes, only the storage family (INSUFFICIENT_STORAGE /
+ * OUTPUT_WRITE_FAILED) can surface here; the owning VM keeps them typed.
+ */
+sealed interface ExportOutcome {
+    data object Exported : ExportOutcome
+
+    /** The user backed out of the picker: no transition, no error. */
+    data object Canceled : ExportOutcome
+
+    data class Failed(val code: ErrorCode) : ExportOutcome
+}
+
 /** Storage seam: Keep persists locally, Export goes through SAF. Implemented in Task 12. */
 interface OutputStore {
     /** Persists the artifact for reinstall across process death; returns the stored files. */
     fun keep(artifact: CloneArtifact): List<File>
 
     /** Launches a SAF create-document flow for the artifact; reports the outcome. */
-    fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit)
+    fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit)
 
     /**
      * Registers the tree-revoked/fail handler. Implementations may fire it from
@@ -55,7 +69,7 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         treeRevokedCallback = callback
     }
 
-    private var pendingExport: ((Result<Unit>) -> Unit)? = null
+    private var pendingExport: ((ExportOutcome) -> Unit)? = null
     private var pendingExportFile: File? = null
 
     /** The pinned store root: external files clones dir, filesDir fallback when external is null. */
@@ -79,7 +93,7 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         return listOf(stored)
     }
 
-    override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
+    override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) {
         pendingExport = onResult
         pendingExportFile = artifact.outermostFile()
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -98,21 +112,25 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         pendingExportFile = null
         if (callback == null || source == null) return
         if (uri == null) {
-            // B6: the canceled pick is an exit path — report it so the shell
-            // re-enables the export control instead of leaving it disabled.
-            main.post { callback(Result.success(Unit)) }
+            // B6/A7: the canceled pick is an exit path, typed so the VM keeps Done
+            // and only re-enables the export control (no transition, no error).
+            main.post { callback(ExportOutcome.Canceled) }
             return
         }
         Thread {
-            val result = runCatching {
+            val outcome = runCatching {
                 activity.contentResolver.openOutputStream(uri)!!.use { out ->
                     source.inputStream().use { it.copyTo(out, COPY_BUFFER_BYTES) }
                 }
-                Unit
-            }.recoverCatching { e ->
-                throw e as? CloneException ?: storageFailure(e as? IOException ?: IOException("${e.javaClass.simpleName}: ${e.message}"), source.name)
+                ExportOutcome.Exported
+            }.getOrElse { e ->
+                // A7: a storage failure is typed and never moves the VM off Done.
+                ExportOutcome.Failed(
+                    (e as? CloneException)?.code
+                        ?: storageFailure(e as? IOException ?: IOException("${e.javaClass.simpleName}: ${e.message}"), source.name).code,
+                )
             }
-            main.post { callback(result) }
+            main.post { callback(outcome) }
         }.start()
     }
 

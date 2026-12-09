@@ -2,11 +2,16 @@ package com.clonetheapp.adapters
 
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
+import com.clonetheapp.core.keys.CloneKeyStore
 import java.io.File
 import java.io.InputStream
 
-/** B4: the encrypted key backup (header + PKCS12 payload) is a few KiB; 16 MiB is a hard format ceiling. */
-internal const val MAX_KEY_BACKUP_BYTES = 16L * 1024 * 1024
+/**
+ * B4/A9: the staging cap is the CORE format ceiling, so a 9-16 MiB backup is
+ * rejected at the first copy chunk with the same typed code instead of after a
+ * full copy into cache. One source of truth: no app-local duplicate.
+ */
+internal val MAX_KEY_BACKUP_BYTES: Long = CloneKeyStore.MAX_BACKUP_BYTES.toLong()
 
 private const val COPY_BUFFER_BYTES = 64 * 1024
 

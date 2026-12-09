@@ -11,17 +11,20 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.FileSystemException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * FIX 5: storage failures are typed (ENOSPC/EDQUOT -> INSUFFICIENT_STORAGE,
- * T9 rules) and surface as a Failed state; file work stays off the main thread.
+ * T9 rules); round 2 (A7) keeps Done for a storage failure so the artifact
+ * stays reachable, and a canceled pick is not a state transition.
  */
 class OutputStoreErrorMappingTest {
 
@@ -57,14 +60,19 @@ class OutputStoreErrorMappingTest {
         override fun keep(artifact: CloneArtifact): List<File> =
             throw CloneException(OUTPUT_WRITE_FAILED, outerArtifactName(artifact), "disk gone")
 
-        override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
     }
 
     private class FailingExport : OutputStore {
         override fun keep(artifact: CloneArtifact): List<File> = listOf(outerArtifactFile(artifact))
-        override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
-            onResult(Result.failure(CloneException(OUTPUT_WRITE_FAILED, outerArtifactName(artifact), "saf write failed")))
+        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) {
+            onResult(ExportOutcome.Failed(OUTPUT_WRITE_FAILED))
         }
+    }
+
+    private class CanceledExport : OutputStore {
+        override fun keep(artifact: CloneArtifact): List<File> = listOf(outerArtifactFile(artifact))
+        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Canceled)
     }
 
     private fun doneVm(output: OutputStore): CloneViewModel {
@@ -77,21 +85,31 @@ class OutputStoreErrorMappingTest {
     }
 
     @Test
-    fun `keep failure surfaces a failed state`() {
+    fun `keep failure stays on done and surfaces the typed error`() {
         val vm = doneVm(ThrowingKeep())
         vm.keep()
-        val state = vm.state
-        assertTrue("keep failure must surface Failed", state is CloneState.Failed)
-        assertEquals(OUTPUT_WRITE_FAILED, (state as CloneState.Failed).code)
+        assertTrue("A7: a storage failure must never make the artifact unreachable", vm.state is CloneState.Done)
+        assertEquals(OUTPUT_WRITE_FAILED, vm.storageError)
+        assertTrue("the artifact stays reachable for retry", vm.artifact != null)
     }
 
     @Test
-    fun `saf export failure surfaces a failed state`() {
+    fun `saf export failure stays on done and surfaces the typed error`() {
         val vm = doneVm(FailingExport())
         vm.export()
-        val state = vm.state
-        assertTrue("export failure must surface Failed", state is CloneState.Failed)
-        assertEquals(OUTPUT_WRITE_FAILED, (state as CloneState.Failed).code)
+        assertTrue("A7: an export failure must never leave Done", vm.state is CloneState.Done)
+        assertEquals(OUTPUT_WRITE_FAILED, vm.storageError)
+        assertFalse("the control is re-enabled for retry", vm.exportInFlight)
+    }
+
+    @Test
+    fun `canceled export keeps done and changes nothing`() {
+        val vm = doneVm(CanceledExport())
+        val before = vm.state
+        vm.export()
+        assertEquals("A7: a canceled pick is not a state transition", before, vm.state)
+        assertNull("a canceled pick surfaces no error", vm.storageError)
+        assertFalse(vm.exportInFlight)
     }
 
     // --- B7 (bug hunt): a refused persistable grant is typed, never a main-thread crash ---
@@ -146,7 +164,7 @@ class OutputStoreErrorMappingTest {
                     return listOf(outerArtifactFile(artifact))
                 }
 
-                override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+                override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
             }
 
             val vm = CloneViewModel(
@@ -168,7 +186,7 @@ class OutputStoreErrorMappingTest {
                     ) = onResult(InstallOutcome.Success())
                 },
                 output = revokeDuringKeep,
-                runPipeline = { spec, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
+                runPipeline = { spec, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
                 ioDispatcher = io,
                 scope = CoroutineScope(main),
             )
@@ -220,7 +238,7 @@ private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
         ) = onResult(InstallOutcome.Success())
     },
     output = output,
-    runPipeline = { spec, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
+    runPipeline = { spec, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
     ioDispatcher = Dispatchers.Unconfined,
     scope = CoroutineScope(Dispatchers.Unconfined),
 )

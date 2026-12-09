@@ -10,10 +10,11 @@ import com.clonetheapp.core.container.containerManifestPackage
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode.ARCHIVE_LIMIT_EXCEEDED
 import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
+import com.clonetheapp.core.error.ErrorCode.OUTPUT_WRITE_FAILED
 import com.clonetheapp.core.zip.RebuildLimits
 import com.clonetheapp.domain.SourceSummary
 import java.io.File
-import java.io.IOException
+import java.io.InputStream
 
 /**
  * SAF file-pick seam (round 3, A3; round 4, A3): stateless for picks — no
@@ -70,6 +71,46 @@ fun sanitizeDisplayName(raw: String): String {
 fun stagedPickName(displayName: String): String =
     "pick-${java.util.UUID.randomUUID()}-${displayName.replace('/', '_')}"
 
+/** A12: headroom over the expected bytes so the copy itself cannot run the volume dry. */
+internal const val STAGING_FREE_MARGIN_BYTES = 4L * 1024 * 1024
+
+/**
+ * A12: bytes the staging area must have free before a pick is copied. The known
+ * provider size is used when it exists (capped at the pick cap); an unknown size
+ * falls back to the full cap. The margin covers filesystem metadata.
+ */
+internal fun stagingRequiredBytes(capBytes: Long, knownBytes: Long?, marginBytes: Long): Long =
+    minOf(capBytes, knownBytes ?: capBytes) + marginBytes
+
+/**
+ * A8/A12: one guarded open+stage step. A provider throw (SecurityException, a
+ * binder death) is a typed INPUT_UNREADABLE instead of escaping the IO coroutine;
+ * insufficient staging space fails typed BEFORE a byte is copied. Returns the
+ * typed failure, or null when [staged] holds the whole pick.
+ */
+internal fun openAndStagePicked(
+    open: () -> InputStream?,
+    staged: File,
+    capBytes: Long,
+    name: String,
+    requiredFreeBytes: Long,
+    freeBytes: () -> Long,
+): CloneException? {
+    val free = runCatching(freeBytes).getOrNull()
+    if (free != null && free < requiredFreeBytes) {
+        return CloneException(OUTPUT_WRITE_FAILED, member = name, detail = "staging needs $requiredFreeBytes bytes, $free free")
+    }
+    return try {
+        val input = open() ?: throw CloneException(INPUT_UNREADABLE, member = name, detail = "SAF stream unavailable")
+        stageBounded(input, staged, capBytes, name, ARCHIVE_LIMIT_EXCEEDED)
+        null
+    } catch (e: CloneException) {
+        e
+    } catch (e: Exception) {
+        CloneException(INPUT_UNREADABLE, member = name, detail = "${e.javaClass.simpleName} staging $name: ${e.message}")
+    }
+}
+
 /**
  * Real SAF pick (round 3, A3; round 4, A3): ACTION_OPEN_DOCUMENT; the chosen
  * document is staged into cacheDir/picks (the pipeline streams from it later),
@@ -114,18 +155,19 @@ class SafSourceAdapter(
         // Round 6 (F1): per-DELIVERY uuid path — immune to VM-recreation
         // counter resets; the display name stays for traceability.
         val staged = File(picksDir, stagedPickName(name))
-        try {
-            // B4: a null stream (or a throw) is a typed failure, never `!!`; the
-            // copy is capped at the container aggregate limit and a failed staging
-            // deletes its partial file (stageBounded owns that cleanup).
-            val input = resolver.openInputStream(picked)
-                ?: throw CloneException(INPUT_UNREADABLE, member = name, detail = "SAF stream unavailable")
-            stageBounded(input, staged, limits.maxTotalBytes, name, ARCHIVE_LIMIT_EXCEEDED)
-        } catch (e: IOException) {
-            onError(CloneException(INPUT_UNREADABLE, member = name, detail = "${e.javaClass.simpleName} staging $name: ${e.message}"))
-            return
-        } catch (e: CloneException) {
-            onError(e)
+        // B4/A8/A12: a null stream, ANY provider throw, and a full staging area are
+        // typed failures, never `!!` and never an escaped SecurityException; a
+        // failed staging deletes its partial file (stageBounded owns that cleanup).
+        val failure = openAndStagePicked(
+            open = { resolver.openInputStream(picked) },
+            staged = staged,
+            capBytes = limits.maxTotalBytes,
+            name = name,
+            requiredFreeBytes = stagingRequiredBytes(limits.maxTotalBytes, queryDisplaySize(picked), STAGING_FREE_MARGIN_BYTES),
+            freeBytes = { picksDir.usableSpace },
+        )
+        if (failure != null) {
+            onError(failure)
             return
         }
         val pkg = try {
@@ -144,6 +186,13 @@ class SafSourceAdapter(
     private fun queryDisplayName(uri: Uri): String? = runCatching {
         activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+
+    /** A12: the provider-reported size when it exists; null = unknown (use the cap). */
+    private fun queryDisplaySize(uri: Uri): Long? = runCatching {
+        activity.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0).takeIf { it > 0 } else null
         }
     }.getOrNull()
 

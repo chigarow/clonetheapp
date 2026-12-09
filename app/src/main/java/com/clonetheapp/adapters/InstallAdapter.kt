@@ -6,11 +6,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.clonetheapp.core.error.ErrorCode
 import java.io.Closeable
@@ -68,13 +70,62 @@ interface InstallSessionProvider {
 }
 
 /**
- * B3: a status broadcast's EXTRA_INTENT is untrusted data (session ids are small
- * and predictable, and older platforms had no unexported-registration flag). Only
- * a confirmation component held by an INSTALL_PACKAGES holder may be wrapped into
- * a PendingIntent and launched; anything else is dropped.
+ * B3/A5: a status broadcast's EXTRA_INTENT is untrusted data (session ids are
+ * small and predictable). A confirmation component is trusted only when it is a
+ * system/privileged app OR holds INSTALL_PACKAGES: the permissioncontroller /
+ * packageinstaller confirm UI does not itself install (the system server does),
+ * so an INSTALL_PACKAGES-only rule dropped the legitimate actor (device-proven).
  */
-internal fun trustedConfirmTarget(componentPackage: String?, isInstaller: (String) -> Boolean): String? =
-    componentPackage?.takeIf(isInstaller)
+internal fun trustedConfirmTarget(
+    componentPackage: String?,
+    isInstaller: (String) -> Boolean,
+    isSystem: (String) -> Boolean,
+): String? = componentPackage?.takeIf { isInstaller(it) || isSystem(it) }
+
+/**
+ * A5: whether [packageName] is a system/privileged app. FLAG_UPDATED_SYSTEM_APP
+ * covers a updated system app (e.g. a Play-updated permissioncontroller).
+ */
+internal fun isSystemConfirmComponent(pm: PackageManager, packageName: String): Boolean = try {
+    val info = pm.getApplicationInfo(packageName, 0)
+    (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+} catch (_: PackageManager.NameNotFoundException) {
+    false
+}
+
+/**
+ * A5: signature-protected custom permission declared in the app manifest. Below
+ * API 33 ContextCompat's RECEIVER_NOT_EXPORTED is IGNORED (the compat shim only
+ * refuses foreign apps from 33 on), so the legacy path must enforce the sender
+ * by framework registration permission instead.
+ */
+internal const val STATUS_RECEIVER_PERMISSION = "com.clonetheapp.INSTALL_STATUS_PROTECT"
+
+/** Explicit registration guards, one per path; never both (below 33 flags don't exist). */
+internal data class StatusReceiverRegistration(val permission: String?, val flags: Int)
+
+internal fun statusReceiverRegistration(api: Int): StatusReceiverRegistration =
+    if (api >= 33) {
+        StatusReceiverRegistration(permission = null, flags = ContextCompat.RECEIVER_NOT_EXPORTED)
+    } else {
+        StatusReceiverRegistration(permission = STATUS_RECEIVER_PERMISSION, flags = 0)
+    }
+
+/** The real registration seam; JVM tests pin which guard each API level applies. */
+internal fun registerStatusReceiver(
+    context: Context,
+    receiver: BroadcastReceiver,
+    filter: IntentFilter,
+    api: Int = Build.VERSION.SDK_INT,
+) {
+    val plan = statusReceiverRegistration(api)
+    if (plan.permission != null) {
+        @Suppress("UnspecifiedRegisterReceiverFlag")
+        context.registerReceiver(receiver, filter, plan.permission, null)
+    } else {
+        ContextCompat.registerReceiver(context, receiver, filter, plan.flags)
+    }
+}
 
 /**
  * Typed mapping of a PackageInstaller status failure to an ErrorCode. This is the
@@ -303,9 +354,10 @@ internal class InstallSessionCoordinator(
 }
 
 /**
- * The real thin wrapper: PackageInstaller session creation, a package-scoped
- * status broadcast receiver, and main-thread marshaling of outcomes. All
- * sequencing lives in [InstallSessionCoordinator] (fakes cover it on JVM).
+ * The real thin wrapper: PackageInstaller session creation, a same-signature
+ * status broadcast receiver (A5: permission below 33, NOT_EXPORTED at 33+), and
+ * main-thread marshaling of outcomes. All sequencing lives in
+ * [InstallSessionCoordinator] (fakes cover it on JVM).
  */
 class AndroidInstallAdapter(context: Context) : InstallAdapter {
     private val appContext = context.applicationContext
@@ -323,13 +375,18 @@ class AndroidInstallAdapter(context: Context) : InstallAdapter {
             val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
             val sessionId = intent.getIntExtra(EXTRA_SESSION_ID, 0)
             val confirm = intent.confirmIntentExtra()
-            // B3: never launch a component a spoofed broadcast supplied. On API 26-32
-            // the receiver was exported, so EXTRA_INTENT is treated as untrusted input.
-            val trustedPackage = trustedConfirmTarget(confirm?.component?.packageName) { pkg ->
-                appContext.packageManager.checkPermission(Manifest.permission.INSTALL_PACKAGES, pkg) ==
-                    PackageManager.PERMISSION_GRANTED
+            // B3/A5: never launch a component a spoofed broadcast supplied; the
+            // legitimate system confirm UI is accepted without INSTALL_PACKAGES.
+            val pm = appContext.packageManager
+            val trustedPackage = trustedConfirmTarget(
+                confirm?.component?.packageName,
+                isInstaller = { pkg -> pm.checkPermission(Manifest.permission.INSTALL_PACKAGES, pkg) == PackageManager.PERMISSION_GRANTED },
+                isSystem = { pkg -> isSystemConfirmComponent(pm, pkg) },
+            )
+            if (confirm != null && trustedPackage == null) {
+                Log.w(TAG, "dropped status: untrusted confirm component ${confirm.component?.packageName}")
+                return
             }
-            if (confirm != null && trustedPackage == null) return // attacker-shaped: drop the status
             val sender = if (confirm != null) {
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
@@ -342,14 +399,10 @@ class AndroidInstallAdapter(context: Context) : InstallAdapter {
     }
 
     init {
-        // B3: NOT_EXPORTED on EVERY API level (ContextCompat backports the flag),
-        // so no other app can inject INSTALL_STATUS even with a guessed session id.
-        ContextCompat.registerReceiver(
-            appContext,
-            statusReceiver,
-            IntentFilter(ACTION_INSTALL_STATUS),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
+        // B3/A5: API 33+ uses RECEIVER_NOT_EXPORTED; below 33 that flag does NOT
+        // exist (ContextCompat ignores it), so the receiver is registered under a
+        // same-signature custom permission instead. One guard per path.
+        registerStatusReceiver(appContext, statusReceiver, IntentFilter(ACTION_INSTALL_STATUS))
         worker.execute { coordinator.reconcile() }
     }
 
@@ -415,6 +468,7 @@ class AndroidInstallAdapter(context: Context) : InstallAdapter {
     }
 
     private companion object {
+        const val TAG = "CloneInstall"
         const val ACTION_INSTALL_STATUS = "com.clonetheapp.INSTALL_STATUS"
         const val EXTRA_SESSION_ID = "com.clonetheapp.EXTRA_SESSION_ID"
         const val JOURNAL_FILE = "install-sessions.json"

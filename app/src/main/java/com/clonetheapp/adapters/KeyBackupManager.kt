@@ -14,6 +14,20 @@ import java.io.File
 internal const val CANCELED_PICK_DETAIL = "pick canceled"
 
 /**
+ * B8/A13: owns a passphrase for exactly ONE crypto call and zeroes the caller's
+ * array afterwards, on success or failure. The array is never copied to a
+ * String here; the manager seam gets the same instance the caller handed in.
+ */
+internal fun <T> withPassphraseZeroed(passphrase: CharArray, crypto: (CharArray) -> T): Result<T> =
+    try {
+        Result.success(crypto(passphrase))
+    } catch (e: Throwable) {
+        Result.failure(e)
+    } finally {
+        passphrase.fill('\u0000')
+    }
+
+/**
  * Clone-key backup seam wiring the T6 key store export/import; implemented in
  * Task 12. B8: the passphrase rides as CharArray and is zeroed by the manager
  * after the crypto call, so it never lingers as an interned String.
@@ -44,13 +58,10 @@ class AndroidKeyBackupManager(private val activity: Activity) : KeyBackupManager
 
     override fun export(passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
         Thread {
-            val result = try {
-                runCatching {
-                    val handle = CloneKeyStore.loadOrCreate(keysDir)
-                    CloneKeyStore.exportEncrypted(handle, passphrase, backupFile)
-                }
-            } finally {
-                passphrase.fill('\u0000') // B8: zero after the crypto call
+            // B8/A13: zero after the crypto call, whatever it does.
+            val result = withPassphraseZeroed(passphrase) {
+                val handle = CloneKeyStore.loadOrCreate(keysDir)
+                CloneKeyStore.exportEncrypted(handle, passphrase, backupFile)
             }
             main.post { onResult(result) }
         }.start()
@@ -85,24 +96,23 @@ class AndroidKeyBackupManager(private val activity: Activity) : KeyBackupManager
             return
         }
         Thread {
-            val result = try {
-                runCatching {
+            val result = withPassphraseZeroed(passphrase ?: CharArray(0)) { secret ->
+                try {
                     val file = File.createTempFile("key-backup", ".bin", activity.cacheDir)
                     try {
                         val input = activity.contentResolver.openInputStream(uri)
                             ?: throw CloneException(INPUT_UNREADABLE, BACKUP_FILE, "SAF stream unavailable")
                         stageBounded(input, file, MAX_KEY_BACKUP_BYTES, BACKUP_FILE, INPUT_UNREADABLE)
-                        CloneKeyStore.importEncrypted(file, passphrase ?: CharArray(0), keysDir)
+                        CloneKeyStore.importEncrypted(file, secret, keysDir)
                     } finally {
                         file.delete()
                     }
                     Unit
-                }.recoverCatching { e ->
-                    throw e as? CloneException
-                        ?: CloneException(INPUT_UNREADABLE, BACKUP_FILE, "cannot import key backup: ${e.message}")
+                } catch (e: CloneException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw CloneException(INPUT_UNREADABLE, BACKUP_FILE, "cannot import key backup: ${e.message}")
                 }
-            } finally {
-                passphrase?.fill('\u0000')
             }
             main.post { callback(result) }
         }.start()

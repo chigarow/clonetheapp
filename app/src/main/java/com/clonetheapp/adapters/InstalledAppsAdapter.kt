@@ -22,6 +22,9 @@ interface InstalledAppsAdapter {
 
     /** Copies the app's base + splits into workDir with a post-copy re-stat race check (T12). */
     fun captureInstalled(pkg: String, workDir: File): ApkSource = TODO("capture requires a device context; fakes override when exercised")
+
+    /** A6/A10: the installed identity for reconciliation; null = absent/unreadable. */
+    fun packageFacts(packageName: String): InstalledPackageFacts? = null
 }
 
 /** Deterministic collision suffixing for equal basenames: a.apk, a-1.apk, ... */
@@ -142,4 +145,8 @@ class PackageInstalledAppsAdapter(private val context: Context) : InstalledAppsA
         }
         return InstalledAppCapture.capture(pkg, paths, workDir)
     }
+
+    /** A6/A10: any platform surprise is "unknown", never a crash in the outcome path. */
+    override fun packageFacts(packageName: String): InstalledPackageFacts? =
+        runCatching { installedPackageFacts(context.packageManager, packageName) }.getOrNull()
 }

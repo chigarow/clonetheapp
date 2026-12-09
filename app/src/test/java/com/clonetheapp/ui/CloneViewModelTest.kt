@@ -1,9 +1,12 @@
 package com.clonetheapp.ui
 
 import com.clonetheapp.adapters.AppEntry
+import com.clonetheapp.adapters.ExpectedInstallFacts
+import com.clonetheapp.adapters.ExportOutcome
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstallIntent
 import com.clonetheapp.adapters.InstallOutcome
+import com.clonetheapp.adapters.InstalledPackageFacts
 import com.clonetheapp.adapters.PickDelivery
 import com.clonetheapp.adapters.InstalledAppsAdapter
 import com.clonetheapp.adapters.OutputStore
@@ -71,18 +74,23 @@ class CloneViewModelTest {
             },
         )
 
-        override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
     }
 
-    private val instantRun: suspend (CloneSpec, (String, Int) -> Unit) -> CloneArtifact = { spec, _ ->
+    private val instantRun: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact = { spec, _, _ ->
         CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
     }
+
+    /** Default expected artifact facts for reconcile tests: signer "aa", version 7. */
+    private val expectedFacts: (CloneArtifact) -> ExpectedInstallFacts? = { ExpectedInstallFacts(7, "aa") }
 
     private fun vm(
         install: InstallAdapter = FakeInstall(),
         output: OutputStore = fakeOutput,
         installed: InstalledAppsAdapter = FakeInstalled(),
-        runPipeline: suspend (CloneSpec, (String, Int) -> Unit) -> CloneArtifact = instantRun,
+        artifactFacts: (CloneArtifact) -> ExpectedInstallFacts? = expectedFacts,
+        releaseArtifact: (CloneArtifact) -> Unit = {},
+        runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
         saf = FakeSaf(),
         installedApps = installed,
@@ -91,6 +99,8 @@ class CloneViewModelTest {
         runPipeline = runPipeline,
         ioDispatcher = Dispatchers.Unconfined,
         scope = CoroutineScope(Dispatchers.Unconfined),
+        releaseArtifact = releaseArtifact,
+        artifactFacts = artifactFacts,
     )
 
     /** Setup shorthand for the helper VMs: issue a pick and deliver it inline. */
@@ -117,7 +127,7 @@ class CloneViewModelTest {
 
     @Test fun `cancel mid run ignores stale success`() {
         val gate = CompletableDeferred<CloneArtifact>()
-        val vm = vm { _, _ -> gate.await() }
+        val vm = vm { _, _, _ -> gate.await() }
         vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         assertTrue(vm.state is CloneState.Running || vm.state is CloneState.FormConfirmed)
@@ -131,7 +141,7 @@ class CloneViewModelTest {
         val gate1 = CompletableDeferred<CloneArtifact>()
         val gate2 = CompletableDeferred<CloneArtifact>()
         var active: CompletableDeferred<CloneArtifact> = gate1
-        val vm = vm { _, _ -> active.await() }
+        val vm = vm { _, _, _ -> active.await() }
         vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // run 1, suspended on gate1
         vm.cancel()
@@ -149,7 +159,7 @@ class CloneViewModelTest {
     @Test fun `double submit while a run is active starts exactly one run`() {
         val gate = CompletableDeferred<Unit>()
         var runs = 0
-        val vm = vm { _, _ -> runs++; gate.await(); artifact }
+        val vm = vm { _, _, _ -> runs++; gate.await(); artifact }
         vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
@@ -162,12 +172,12 @@ class CloneViewModelTest {
     @Test fun `render of null sender install pending has nothing to launch and must not auto complete`() {
         assertNull(
             "null-sender render must not auto-complete InstallPending",
-            installLaunchAction(CloneState.InstallPending(intentSender = null), alreadyLaunched = false),
+            installLaunchAction(CloneState.InstallPending(intentSender = null), consumed = false),
         )
     }
 
     @Test fun `render does not relaunch the sender after launching`() {
-        assertNull(installLaunchAction(CloneState.InstallPending(intentSender = null), alreadyLaunched = true))
+        assertNull(installLaunchAction(CloneState.InstallPending(intentSender = null), consumed = true))
     }
 
     // --- T12 wiring pins: install intent choice + cancel hook ---
@@ -570,7 +580,7 @@ class CloneViewModelTest {
         var chosen = false
         val store = object : OutputStore {
             override fun keep(artifact: CloneArtifact): List<File> = listOf(artifact.outermost())
-            override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) = onResult(Result.success(Unit))
+            override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
             override fun chooseFolder() {
                 chosen = true
             }
@@ -654,10 +664,10 @@ class CloneViewModelTest {
     // --- B6 (bug hunt): export requests are single-flight; the control re-enables on exit ---
 
     @Test fun `export request is single flight and clears on the callback`() {
-        val held = mutableListOf<(Result<Unit>) -> Unit>()
+        val held = mutableListOf<(ExportOutcome) -> Unit>()
         val store = object : OutputStore {
             override fun keep(artifact: CloneArtifact): List<File> = listOf(artifact.outermost())
-            override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
+            override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) {
                 held += onResult
             }
         }
@@ -668,7 +678,7 @@ class CloneViewModelTest {
         assertTrue("the export control must report in-flight", vm.exportInFlight)
         vm.export() // double tap while the picker is open
         assertEquals("a superseding request must not overwrite the pending slot", 1, held.size)
-        held.single()(Result.success(Unit))
+        held.single()(ExportOutcome.Exported)
         assertFalse("the callback must clear the in-flight state", vm.exportInFlight)
     }
 
@@ -676,6 +686,9 @@ class CloneViewModelTest {
 
     private class MutableInstalled(var packages: MutableSet<String>) : InstalledAppsAdapter {
         override fun listInstalled() = packages.map { AppEntry(it, it, isSplit = false, versionName = "1.0") }
+
+        override fun packageFacts(packageName: String): InstalledPackageFacts? =
+            if (packageName in packages) InstalledPackageFacts(versionCode = 7, signerKeyId = "aa") else null
     }
 
     @Test fun `failed status with the package present reconciles to a done success`() {
@@ -710,6 +723,124 @@ class CloneViewModelTest {
             CloneState.Done(cloned, ErrorCode.INSTALL_SESSION_FAILED),
             vm.state,
         )
+    }
+
+    // --- A10 (round 2): reconciliation runs off main and reaches the render sink ---
+
+    @Test fun `install reconciliation is deferred to the io dispatcher and reaches the render sink`() {
+        val io = QueuingDispatcher()
+        val installed = MutableInstalled(mutableSetOf("com.foo"))
+        val installing = object : InstallAdapter {
+            override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                installed.packages += clonePackage // the platform DID install it
+                onResult(InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED))
+            }
+        }
+        val states = mutableListOf<CloneState>()
+        val vm = CloneViewModel(
+            saf = FakeSaf(),
+            installedApps = installed,
+            installAdapter = installing,
+            output = fakeOutput,
+            runPipeline = instantRun,
+            ioDispatcher = io,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            artifactFacts = expectedFacts,
+        )
+        vm.onUpdate = { states += vm.state }
+        vm.pickApkFile()
+        vm.onPickDelivered("content://setup")
+        io.flushAll() // pick delivery lands
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        assertEquals(
+            "the PackageManager cross-check must be deferred to io, never run in the install callback on main",
+            CloneState.InstallPending(intentSender = null),
+            vm.state,
+        )
+        io.flushAll()
+        assertEquals(
+            "the reconciled success must reach the render sink",
+            true,
+            (states.last() as? CloneState.Done)?.installReconciled,
+        )
+        assertEquals(
+            CloneState.Done(CloneArtifact.SingleApk(File("/fake/clones/com.foo2.apk")), null, installReconciled = true),
+            vm.state,
+        )
+    }
+
+    // --- A3 (round 2): genuine finish tears the retained VM down ---
+
+    @Test fun `dispose cancels the live run, the install session and the render sink`() {
+        val gate = CompletableDeferred<CloneArtifact>()
+        var abandons = 0
+        val installing = object : InstallAdapter {
+            override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) =
+                onResult(InstallOutcome.Success())
+
+            override fun cancelActiveSession() {
+                abandons += 1
+            }
+        }
+        val vm = vm(install = installing, runPipeline = { _, _, _ -> gate.await() })
+        var updates = 0
+        vm.onUpdate = { updates++ }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertTrue(vm.state is CloneState.Running || vm.state is CloneState.FormConfirmed)
+        val rendersBeforeDispose = updates
+
+        vm.dispose()
+        gate.complete(artifact) // a straggler terminal must never render after finish
+
+        assertEquals("no late render after a genuine finish", rendersBeforeDispose, updates)
+        assertFalse("a disposed VM must not land a late terminal", vm.state is CloneState.Done)
+        assertEquals("finish must abandon the in-flight install session", 1, abandons)
+    }
+
+    // --- A4 (round 2): the one-shot install sender is consumed in the retained VM ---
+
+    @Test fun `consumed install sender is not relaunched after a rebind`() {
+        val fakeInstall = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(intentSender = null) }
+        val vm = vm(install = fakeInstall)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        vm.markInstallActionLaunched() // the first render launched the sender
+        vm.rebind(FakeSaf(), fakeOutput) { _, _, _ -> artifact } // simulated recreation
+
+        assertTrue("the consumed flag must survive recreation inside the retained VM", vm.installActionConsumed)
+        assertNull(
+            "a consumed one-shot sender must never be relaunched by the recreated render",
+            installLaunchAction(vm.state, vm.installActionConsumed),
+        )
+    }
+
+    @Test fun `launch failure lands a typed install failure on the kept artifact`() {
+        val fakeInstall = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(intentSender = null) }
+        val vm = vm(install = fakeInstall)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        vm.installActionLaunchFailed() // startIntentSenderForResult threw
+        assertEquals(
+            "a failed sender launch is a typed install failure that keeps the artifact",
+            CloneState.Done(CloneArtifact.SingleApk(File("/fake/clones/com.foo2.apk")), ErrorCode.INSTALL_SESSION_FAILED),
+            vm.state,
+        )
+    }
+
+    // --- A1 (round 2): the durable artifact is released when Done exits ---
+
+    @Test fun `done artifact release fires exactly once on cancel`() {
+        val released = mutableListOf<CloneArtifact>()
+        val vm = vm(releaseArtifact = { released += it })
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val doneArtifact = (vm.state as CloneState.Done).artifact
+        vm.cancel()
+        assertEquals("the durable members are released once", listOf(doneArtifact), released)
     }
 
     private fun CloneArtifact.outermost(): File = when (this) {

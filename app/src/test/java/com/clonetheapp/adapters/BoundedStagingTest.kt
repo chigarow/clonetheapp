@@ -3,6 +3,7 @@ package com.clonetheapp.adapters
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode.ARCHIVE_LIMIT_EXCEEDED
 import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
+import com.clonetheapp.core.keys.CloneKeyStore
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
@@ -34,6 +35,15 @@ class BoundedStagingTest {
     fun `pick at exactly the cap is accepted`() {
         stageBounded(ByteArrayInputStream(ByteArray(64)), staged, 64, "pick.apk", ARCHIVE_LIMIT_EXCEEDED)
         assertEquals(64, staged.length())
+    }
+
+    @Test
+    fun `key backup staging cap matches the core format ceiling`() {
+        assertEquals(
+            "A9: the staging cap must be the core format ceiling, or a 9-16 MiB file copies fully before the typed reject",
+            CloneKeyStore.MAX_BACKUP_BYTES.toLong(),
+            MAX_KEY_BACKUP_BYTES,
+        )
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.clonetheapp.ui
 
 import com.clonetheapp.adapters.AppEntry
+import com.clonetheapp.adapters.ExpectedInstallFacts
+import com.clonetheapp.adapters.ExportOutcome
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstallIntent
 import com.clonetheapp.adapters.InstallOutcome
@@ -8,6 +10,8 @@ import com.clonetheapp.adapters.InstallReconciler
 import com.clonetheapp.adapters.InstalledAppsAdapter
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.SafAdapter
+import com.clonetheapp.adapters.artifactInstallFacts
+import com.clonetheapp.core.container.ApkSource
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
@@ -16,10 +20,19 @@ import com.clonetheapp.domain.CloneEvent
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.CloneStateMachine
 import com.clonetheapp.domain.SourceSummary
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+
+/**
+ * A2: the picked source decision, owned by the RETAINED VM. Exactly one of
+ * [file]/[installedPackage] is set. The destroyed Activity must never be the
+ * carrier: after recreation the binding is still here and drives the run.
+ */
+data class CloneSourceBinding(val file: File?, val installedPackage: String?)
 
 /**
  * Thin plain state-holder between the XML screens and the domain machine; the
@@ -34,9 +47,17 @@ class CloneViewModel(
     private var installedApps: InstalledAppsAdapter,
     private var installAdapter: InstallAdapter,
     private var output: OutputStore,
-    private var runPipeline: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact,
+    private var runPipeline: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit) -> CloneArtifact,
     val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main.immediate),
+    /** A1: releases a Done artifact's durable files when the Done screen exits. */
+    private val releaseArtifact: (CloneArtifact) -> Unit = ::deleteDurableMembers,
+    /** A6: the artifact's expected installed identity; null = cannot prove it. */
+    private val artifactFacts: (CloneArtifact) -> ExpectedInstallFacts? = ::artifactInstallFacts,
+    /** A11: the cache dir swept at init for pre-process run scratch (null = skip). */
+    private val scratchRoot: File? = null,
+    /** A11: the durable member parent swept at init (a Done state never survives a process). */
+    private val durableRoot: File? = null,
 ) {
     /** Invoked after every machine transition; the Activity re-renders. */
     var onUpdate: (() -> Unit)? = null
@@ -55,6 +76,10 @@ class CloneViewModel(
         // The store may fire the revoke callback from any thread (keep runs on
         // ioDispatcher); marshal it to the VM scope (main) before UI touches it.
         output.setOnTreeRevoked { e -> scope.launch { onOutputRevoked?.invoke(e) } }
+        // A11: a pipeline-run dir from a previous process can never be live now.
+        val now = System.currentTimeMillis()
+        scratchRoot?.let { sweepStaleRunDirs(it, now) }
+        durableRoot?.let { sweepStaleRunDirs(it, now) }
     }
 
     val state: CloneState get() = machine.state
@@ -67,20 +92,34 @@ class CloneViewModel(
     var exportInFlight: Boolean = false
         private set
 
-    private val reconciler = InstallReconciler { pkg -> pkg in installedPackages() }
+    /** A7: a Keep/Export storage failure keeps Done; the shell surfaces this code and retries. */
+    var storageError: ErrorCode? = null
+        private set
+
+    /**
+     * A4: the InstallPending sender has been launched. PackageInstaller senders are
+     * ONE-SHOT, so this lives in the retained VM: a recreation must not relaunch it.
+     */
+    var installActionConsumed: Boolean = false
+        private set
+
+    /** A2: the source the next/queued run reads; owned here so recreation cannot lose it. */
+    private var sourceBinding: CloneSourceBinding? = null
+
+    /** A1: the durable artifact of the current Done episode (survives InstallPending). */
+    private var durableArtifact: CloneArtifact? = null
 
     /**
      * B1: rebinds the Activity-bound seams after a configuration change. The
-     * retained VM keeps its machine state, scope and generation counters, so the
-     * live run and any pending install outcome still land. The installed-apps and
-     * install adapters are application-scoped (a live install session must stay
-     * cancelable through the adapter that owns it), so only SAF, storage and the
-     * pipeline closure move to the new Activity.
+     * retained VM keeps its machine state, scope and source binding, so the live
+     * run, the pending install and a picked-but-not-submitted source survive. The
+     * installed-apps and install adapters are application-scoped (a live install
+     * session must stay cancelable through the adapter that owns it).
      */
     internal fun rebind(
         saf: SafAdapter,
         output: OutputStore,
-        runPipeline: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact,
+        runPipeline: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit) -> CloneArtifact,
     ) {
         this.saf = saf
         this.output = output
@@ -130,6 +169,7 @@ class CloneViewModel(
                             delivery.stagedFile.delete()
                             return@launch
                         }
+                        sourceBinding = CloneSourceBinding(file = delivery.stagedFile, installedPackage = null)
                         onFilePicked?.invoke(delivery.stagedFile) // A4: staged bind FIRST
                         dispatch(CloneEvent.FilePicked(delivery.summary, installedPackages()))
                     }
@@ -147,6 +187,7 @@ class CloneViewModel(
     }
 
     fun chooseInstalled(entry: AppEntry) {
+        sourceBinding = CloneSourceBinding(file = null, installedPackage = entry.packageName)
         dispatch(
             CloneEvent.InstalledAppChosen(
                 SourceSummary(entry.packageName, entry.label, resolvedLabel = entry.label),
@@ -170,15 +211,30 @@ class CloneViewModel(
         runJob?.cancel()
         runGeneration += 1 // invalidate any emissions from the cancelled run
         installGeneration += 1
+        installActionConsumed = false
         // T12 wiring: a cancelled episode abandons the in-flight install session.
         installAdapter.cancelActiveSession()
         dispatch(CloneEvent.Canceled)
+    }
+
+    /**
+     * A3: a genuine finish (not a configuration change) tears the retained VM
+     * down: no late render, and the install session is abandoned so the platform
+     * dialog cannot outlive the app's UI.
+     */
+    fun dispose() {
+        runGeneration += 1
+        installGeneration += 1
+        runJob?.cancel()
+        installAdapter.cancelActiveSession()
+        scope.cancel()
     }
 
     fun install() {
         val spec = activeSpec ?: return
         val toInstall = artifact ?: return
         dispatch(CloneEvent.InstallRequested)
+        installActionConsumed = false
         // Unconditional after dispatch: nothing may bail between InstallRequested
         // and the adapter invocation, or a PendingUserAction outcome would be lost.
         installGeneration += 1
@@ -187,18 +243,48 @@ class CloneViewModel(
             is CloneArtifact.ApksArchive -> toInstall.members
             is CloneArtifact.SingleApk -> listOf(toInstall.file)
         }
-        // T12 wiring: reinstalling over a live clone is an update (preflight's
-        // signer/downgrade checks apply); a fresh package installs as fresh.
-        val intent = if (spec.clonePackage in installedPackages()) InstallIntent.Update else InstallIntent.FreshInstall
-        installAdapter.install(members, spec.clonePackage, intent) { outcome ->
-            if (installGeneration != gen) return@install // stale install outcome
-            // B9: the status and PackageManager can disagree; reconcile before rendering.
-            when (val reconciled = reconciler.reconcile(spec.clonePackage, intent, outcome)) {
-                is InstallOutcome.PendingUserAction -> dispatch(CloneEvent.InstallUserActionReady(reconciled.intentSender))
-                is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(reconciled.code))
-                is InstallOutcome.Success -> dispatch(CloneEvent.InstallCompleted(reconciled = reconciled.reconciled))
+        // A10: the installed-apps scan (a PM query) and the outcome reconciliation
+        // run on the IO dispatcher, never in the adapter's main-thread callback.
+        scope.launch(ioDispatcher) {
+            if (installGeneration != gen) return@launch
+            // T12 wiring: reinstalling over a live clone is an update (preflight's
+            // signer/downgrade checks apply); a fresh package installs as fresh.
+            val intent = if (spec.clonePackage in installedPackages()) InstallIntent.Update else InstallIntent.FreshInstall
+            val reconciler = InstallReconciler(
+                packageFacts = { pkg -> installedApps.packageFacts(pkg) },
+                expectedFacts = { artifactFacts(toInstall) },
+            )
+            installAdapter.install(members, spec.clonePackage, intent) { outcome ->
+                if (installGeneration != gen) return@install // stale install outcome
+                // B9/A6: the status and PackageManager can disagree; prove identity
+                // off main before rendering.
+                scope.launch(ioDispatcher) {
+                    if (installGeneration != gen) return@launch
+                    when (val reconciled = reconciler.reconcile(spec.clonePackage, intent, outcome)) {
+                        is InstallOutcome.PendingUserAction -> {
+                            installActionConsumed = false
+                            dispatch(CloneEvent.InstallUserActionReady(reconciled.intentSender))
+                        }
+                        is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(reconciled.code))
+                        is InstallOutcome.Success -> dispatch(CloneEvent.InstallCompleted(reconciled = reconciled.reconciled))
+                    }
+                }
             }
         }
+    }
+
+    /** A4: render launched the pending sender; a recreation must not launch it again. */
+    fun markInstallActionLaunched() {
+        installActionConsumed = true
+    }
+
+    /**
+     * A4: startIntentSenderForResult threw (sender already consumed / platform
+     * refusal). The artifact stays and the typed install failure is rendered.
+     */
+    fun installActionLaunchFailed() {
+        installActionConsumed = true
+        if (state is CloneState.InstallPending) dispatch(CloneEvent.InstallCompleted(ErrorCode.INSTALL_SESSION_FAILED))
     }
 
     /**
@@ -210,13 +296,16 @@ class CloneViewModel(
 
     fun keep() {
         val toKeep = artifact ?: return
-        // FIX: file work runs off the main thread; storage failures surface as
-        // a typed Failed state (machine accepts Failure in Done).
+        // A7: file work runs off the main thread; a storage failure is SURFACED
+        // but the machine stays on Done, so the artifact never becomes unreachable.
         scope.launch(ioDispatcher) {
             try {
                 output.keep(toKeep)
+                storageError = null
+                onUpdate?.invoke()
             } catch (e: CloneException) {
-                dispatch(CloneEvent.Failure(e.code, e.member))
+                storageError = e.code
+                onUpdate?.invoke()
             }
         }
     }
@@ -226,15 +315,11 @@ class CloneViewModel(
         if (exportInFlight) return // B6: a superseding request would overwrite the pending slot
         exportInFlight = true
         onUpdate?.invoke() // shell disables the control before the picker opens
-        output.export(toExport) { result ->
+        output.export(toExport) { outcome ->
             exportInFlight = false
-            result.fold(
-                onSuccess = { onUpdate?.invoke() },
-                onFailure = { e ->
-                    // FIX: SAF export failures are surfaced, not swallowed.
-                    dispatch(CloneEvent.Failure((e as? CloneException)?.code ?: ErrorCode.OUTPUT_WRITE_FAILED))
-                },
-            )
+            // A7: canceled = no transition, no error; Failed = Done stays reachable.
+            storageError = (outcome as? ExportOutcome.Failed)?.code
+            onUpdate?.invoke()
         }
     }
 
@@ -249,10 +334,12 @@ class CloneViewModel(
         runGeneration += 1
         val gen = runGeneration
         activeSpec = spec
+        storageError = null
+        val binding = sourceBinding
         runJob = scope.launch {
             try {
                 val artifact =
-                    runPipeline(spec) { stage, pct -> if (runGeneration == gen) dispatch(CloneEvent.Progress(stage, pct)) }
+                    runPipeline(spec, binding) { stage, pct -> if (runGeneration == gen) dispatch(CloneEvent.Progress(stage, pct)) }
                 if (runGeneration != gen) return@launch // stale run terminal
                 dispatch(CloneEvent.Succeeded(artifact))
             } catch (e: CloneException) {
@@ -266,6 +353,78 @@ class CloneViewModel(
 
     private fun dispatch(event: CloneEvent) {
         machine.dispatch(event)
+        val current = machine.state
+        if (current is CloneState.Done) {
+            durableArtifact = current.artifact
+        } else if (current !is CloneState.InstallPending) {
+            // A1: the Done screen exited (Idle/Failed); release the durable batch.
+            releaseDurable()
+        }
         onUpdate?.invoke()
     }
+
+    /** A1: one release per Done episode; the kept reference prevents a double release. */
+    private fun releaseDurable() {
+        val artifact = durableArtifact ?: return
+        durableArtifact = null
+        releaseArtifact(artifact)
+    }
 }
+
+/**
+ * A1: pipeline scratch dies with the run, but a split set's installable members
+ * live there. Copy the signed members into a run-owned durable dir under
+ * [durableDir] and return durable copies as the artifact; SingleApk already
+ * publishes to outDir and is passed through untouched.
+ */
+internal fun publishDurableArtifact(artifact: CloneArtifact, durableDir: File): CloneArtifact {
+    if (artifact !is CloneArtifact.ApksArchive) return artifact
+    return try {
+        durableDir.mkdirs()
+        val copies = artifact.members.map { member ->
+            File(durableDir, member.name).also { member.copyTo(it, overwrite = true) }
+        }
+        artifact.copy(members = copies)
+    } catch (e: java.io.IOException) {
+        // A1: a failed publish must not crash the run; it is a typed storage failure.
+        throw CloneException(ErrorCode.OUTPUT_WRITE_FAILED, member = "artifact", detail = "cannot publish members: ${e.message}")
+    }
+}
+
+/** Prefix of a durable member batch; the startup sweep recognises and prunes it. */
+internal const val APKS_MEMBERS_PREFIX = "pipeline-members-"
+
+/** A1: releasing a split set deletes its durable batch; the outer archive stays. */
+internal fun deleteDurableMembers(artifact: CloneArtifact) {
+    if (artifact is CloneArtifact.ApksArchive) {
+        artifact.members.firstOrNull()?.parentFile?.deleteRecursively()
+    }
+}
+
+/** A11: run scratch older than this cannot belong to the current process. */
+internal const val STALE_RUN_DIR_AGE_MS = 3_600_000L
+
+/** A11: the pre-B1 fixed scratch name, still found on devices after a process death. */
+private const val LEGACY_RUN_DIR = "pipeline-run"
+
+/**
+ * A11: best-effort sweep of run-owned cache dirs (pipeline-run*, durable member
+ * batches) last touched before [STALE_RUN_DIR_AGE_MS]. Only prefixed directories
+ * are candidates; unrelated cache state is never touched. Returns the count removed.
+ */
+internal fun sweepStaleRunDirs(cacheDir: File, nowMs: Long): Int {
+    val cutoff = nowMs - STALE_RUN_DIR_AGE_MS
+    var removed = 0
+    cacheDir.listFiles()?.forEach { dir ->
+        val owned = dir.isDirectory && (
+            dir.name == LEGACY_RUN_DIR || dir.name.startsWith("$LEGACY_RUN_DIR-") ||
+                dir.name.startsWith(APKS_MEMBERS_PREFIX)
+            )
+        if (owned && dir.lastModified() < cutoff && dir.deleteRecursively()) removed++
+    }
+    return removed
+}
+
+/** A10: additive Done suffix for a reconciled install; the 42 err_* strings are untouched. */
+internal fun doneArtifactLine(artifactLine: String, reconciled: Boolean, verifiedSuffix: String): String =
+    if (reconciled) "$artifactLine $verifiedSuffix" else artifactLine
