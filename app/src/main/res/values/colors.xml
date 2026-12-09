@@ -4,4 +4,19 @@
     <color name="secondary">#A855F7</color>
     <color name="surface">#151B23</color>
     <color name="error">#F87171</color>
+    <color name="on_primary">#06201C</color>
+    <color name="primary_container">#17453E</color>
+    <color name="on_primary_container">#9CF2E4</color>
+    <color name="on_secondary">#1B0630</color>
+    <color name="secondary_container">#4C2A73</color>
+    <color name="on_secondary_container">#E8D3FF</color>
+    <color name="on_surface">#E6EAF0</color>
+    <color name="surface_container">#1C2430</color>
+    <color name="surface_container_high">#232C39</color>
+    <color name="on_surface_variant">#9AA6B2</color>
+    <color name="outline">#6E7A86</color>
+    <color name="outline_variant">#3A4450</color>
+    <color name="on_error">#3B0A0A</color>
+    <color name="error_container">#4A1519</color>
+    <color name="on_error_container">#FFDAD6</color>
 </resources>

@@ -37,6 +37,47 @@ class UiResourceContractTest {
         assertTrue("secondary must be violet #A855F7", colors.contains("""<color name="secondary">#A855F7</color>"""))
     }
 
+    @Test fun `material dark theme maps every pinned color role`() {
+        val colors = values("colors.xml")
+        val theme = values("themes.xml")
+        assertTrue(theme.contains("""parent="Theme.Material3.Dark.NoActionBar""""))
+        val roles = mapOf(
+            "colorPrimary" to ("accent" to "#2DD4BE"),
+            "colorOnPrimary" to ("on_primary" to "#06201C"),
+            "colorPrimaryContainer" to ("primary_container" to "#17453E"),
+            "colorOnPrimaryContainer" to ("on_primary_container" to "#9CF2E4"),
+            "colorSecondary" to ("secondary" to "#A855F7"),
+            "colorOnSecondary" to ("on_secondary" to "#1B0630"),
+            "colorSecondaryContainer" to ("secondary_container" to "#4C2A73"),
+            "colorOnSecondaryContainer" to ("on_secondary_container" to "#E8D3FF"),
+            "colorSurface" to ("background" to "#0B0F14"),
+            "colorOnSurface" to ("on_surface" to "#E6EAF0"),
+            "colorSurfaceContainer" to ("surface_container" to "#1C2430"),
+            "colorSurfaceContainerHigh" to ("surface_container_high" to "#232C39"),
+            "colorOnSurfaceVariant" to ("on_surface_variant" to "#9AA6B2"),
+            "colorOutline" to ("outline" to "#6E7A86"),
+            "colorOutlineVariant" to ("outline_variant" to "#3A4450"),
+            "colorError" to ("error" to "#F87171"),
+            "colorOnError" to ("on_error" to "#3B0A0A"),
+            "colorErrorContainer" to ("error_container" to "#4A1519"),
+            "colorOnErrorContainer" to ("on_error_container" to "#FFDAD6"),
+            "android:windowBackground" to ("background" to "#0B0F14"),
+        )
+        for ((attribute, role) in roles) {
+            val (resource, hex) = role
+            assertTrue("$resource must be $hex", colors.contains("""<color name="$resource">$hex</color>"""))
+            assertTrue("theme must map $attribute to $resource",
+                theme.contains("""<item name="$attribute">@color/$resource</item>"""))
+        }
+        assertTrue(colors.contains("""<color name="surface">#151B23</color>"""))
+        for (attribute in listOf("android:windowLightStatusBar", "android:windowLightNavigationBar")) {
+            assertTrue(theme.contains("""<item name="$attribute">false</item>"""))
+        }
+        for (attribute in listOf("android:statusBarColor", "android:navigationBarColor")) {
+            assertTrue(theme.contains("""<item name="$attribute">@color/background</item>"""))
+        }
+    }
+
     @Test fun `pinned screen layouts exist`() {
         for (name in listOf("screen_sources", "screen_form", "screen_result", "dialog_key_backup")) {
             assertTrue("layout $name.xml missing", File(resDir, "layout/$name.xml").isFile)

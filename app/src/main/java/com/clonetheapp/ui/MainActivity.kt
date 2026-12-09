@@ -1,12 +1,16 @@
 package com.clonetheapp.ui
 
-import android.app.Activity
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
@@ -51,7 +55,7 @@ import java.security.cert.X509Certificate
  * PackageInstaller + preflight, storage, key backup, ClonePipeline) at this
  * composition root; the ViewModel keeps the T11 adapter seams.
  */
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
 
     // FIX (T13 device gate): plain field initializers ran in the Activity
     // constructor, BEFORE attachBaseContext, crashing on getCacheDir() /
@@ -238,6 +242,35 @@ class MainActivity : Activity() {
     }
 
     private fun wire(screen: Int) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val baseLeft = root.paddingLeft
+        val baseTop = root.paddingTop
+        val baseRight = root.paddingRight
+        val baseBottom = root.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                baseLeft + bars.left,
+                baseTop + bars.top,
+                baseRight + bars.right,
+                baseBottom + maxOf(bars.bottom, ime.bottom),
+            )
+            insets
+        }
+        if (root.isAttachedToWindow) {
+            ViewCompat.requestApplyInsets(root)
+        } else {
+            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    view.removeOnAttachStateChangeListener(this)
+                    ViewCompat.requestApplyInsets(view)
+                }
+
+                override fun onViewDetachedFromWindow(view: View) = Unit
+            })
+        }
         when (screen) {
             R.layout.screen_sources -> {
                 findViewById<Button>(R.id.btn_pick_file).setOnClickListener { vm.pickApkFile() }
