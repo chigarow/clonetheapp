@@ -240,6 +240,32 @@ class InstallPreflightTest {
         assertEquals(com.clonetheapp.adapters.InstallOutcome.Success(), outcome)
     }
 
+    // --- F1 (final low): the caller's episode token is re-checked before the claim ---
+
+    @Test
+    fun `a stale episode token never claims a session`() {
+        val delegate = RecordingInstall()
+        val probe = PreflightProbe(facts(30), deviceApi = 33, freeBytes = 100,
+            installedSignerMatches = null, installedVersionCode = null, newVersionCode = 5, revisions = null)
+        val adapter = PreflightInstallAdapter(InstallPreflight(), { _, _ -> probe }, delegate)
+        var delivered = 0
+        adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.FreshInstall, { false }) { delivered += 1 }
+        assertEquals("a stale episode must not create a session", 0, delegate.calls)
+        assertEquals("a stale episode delivers no outcome", 0, delivered)
+    }
+
+    @Test
+    fun `a current episode token claims normally`() {
+        val delegate = RecordingInstall()
+        val probe = PreflightProbe(facts(30), deviceApi = 33, freeBytes = 100,
+            installedSignerMatches = null, installedVersionCode = null, newVersionCode = 5, revisions = null)
+        val adapter = PreflightInstallAdapter(InstallPreflight(), { _, _ -> probe }, delegate)
+        var outcome: com.clonetheapp.adapters.InstallOutcome? = null
+        adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.FreshInstall, { true }) { outcome = it }
+        assertEquals(1, delegate.calls)
+        assertEquals(com.clonetheapp.adapters.InstallOutcome.Success(), outcome)
+    }
+
     // --- alpha fix: cancel landing between the pendingCancel read and delegate.install ---
 
     @Test

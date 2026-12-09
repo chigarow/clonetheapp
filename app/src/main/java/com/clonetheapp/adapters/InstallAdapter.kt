@@ -46,6 +46,22 @@ interface InstallAdapter {
         onResult: (InstallOutcome) -> Unit,
     )
 
+    /**
+     * F1: [isEpisodeCurrent] is the caller's episode token check, consulted once
+     * immediately before the session claim. A false answer abandons the attempt
+     * without claiming, and without touching another episode's live session.
+     * The default forwards to the untokened install, so existing fakes stay valid.
+     */
+    fun install(
+        members: List<File>,
+        clonePackage: String,
+        intent: InstallIntent,
+        isEpisodeCurrent: () -> Boolean,
+        onResult: (InstallOutcome) -> Unit,
+    ) {
+        install(members, clonePackage, intent, onResult)
+    }
+
     /** Best-effort abandon of the in-flight session; default no-op keeps fakes trivial (T12). */
     fun cancelActiveSession() {}
 }

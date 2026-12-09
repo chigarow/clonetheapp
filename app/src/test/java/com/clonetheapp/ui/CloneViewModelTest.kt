@@ -14,9 +14,13 @@ import com.clonetheapp.adapters.SafAdapter
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
+import com.clonetheapp.core.container.MemberFacts
 import com.clonetheapp.core.pipeline.CloneSpec
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.SourceSummary
+import com.clonetheapp.preflight.InstallPreflight
+import com.clonetheapp.preflight.PreflightInstallAdapter
+import com.clonetheapp.preflight.PreflightProbe
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -1127,6 +1131,77 @@ class CloneViewModelTest {
 
             assertEquals("L4: a Cancel must not let the adapter start a claim", 0, claims)
             assertEquals("L4: the canceled episode stays Idle", CloneState.Idle, vm.state)
+        } finally {
+            ioExec.shutdownNow()
+        }
+    }
+
+    // --- F1 (final low): Cancel in the check->claim window never creates a session ---
+
+    @Test fun `cancel between the package query and the adapter claim never creates a session`() {
+        val ioExec = Executors.newSingleThreadExecutor { r -> Thread(r, "f1-io") }
+        try {
+            val memberFacts = MemberFacts(
+                fileName = "base.apk", packageName = "com.clone", versionCode = 5,
+                versionMajor = null, splitName = null, isFeatureSplit = false,
+                configForSplit = null, minSdk = 24, hasUsesSdk = true, targetSdk = 30,
+                revisionCode = null, requiredSplitTypes = emptyList(), signerCertSha256 = "aa",
+            )
+            val claimEntered = CountDownLatch(1)
+            val releaseClaim = CountDownLatch(1)
+            var claims = 0
+            val delegate = object : InstallAdapter {
+                override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                    claims += 1
+                    onResult(InstallOutcome.Success())
+                }
+            }
+            val composite = PreflightInstallAdapter(
+                InstallPreflight(),
+                { _, _ ->
+                    PreflightProbe(
+                        memberFacts, deviceApi = 33, freeBytes = 100,
+                        installedSignerMatches = null, installedVersionCode = null,
+                        newVersionCode = 5, revisions = null,
+                    )
+                },
+                delegate,
+            )
+            // Holds the call in the reported window: after the VM's post-query
+            // generation check, before the composite's entry resets pendingCancel.
+            val holding = object : InstallAdapter {
+                override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                    claimEntered.countDown()
+                    releaseClaim.await(2, TimeUnit.SECONDS)
+                    composite.install(members, clonePackage, intent, onResult)
+                }
+
+                override fun install(
+                    members: List<File>,
+                    clonePackage: String,
+                    intent: InstallIntent,
+                    isEpisodeCurrent: () -> Boolean,
+                    onResult: (InstallOutcome) -> Unit,
+                ) {
+                    claimEntered.countDown()
+                    releaseClaim.await(2, TimeUnit.SECONDS)
+                    composite.install(members, clonePackage, intent, isEpisodeCurrent, onResult)
+                }
+
+                override fun cancelActiveSession() = composite.cancelActiveSession()
+            }
+            val vm = vm(install = holding, ioDispatcher = ioExec.asCoroutineDispatcher())
+            vm.chooseInstalled(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+            vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // Done
+            vm.install()
+            assertTrue("the attempt must reach the adapter", claimEntered.await(2, TimeUnit.SECONDS))
+
+            vm.cancel() // lands after the VM re-check, before the composite claim
+            releaseClaim.countDown()
+            ioExec.submit {}.get(2, TimeUnit.SECONDS)
+
+            assertEquals("F1: a stale episode must not claim a session", 0, claims)
+            assertEquals("F1: the canceled episode stays Idle", CloneState.Idle, vm.state)
         } finally {
             ioExec.shutdownNow()
         }

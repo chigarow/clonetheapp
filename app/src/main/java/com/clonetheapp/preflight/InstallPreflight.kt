@@ -89,6 +89,14 @@ class PreflightInstallAdapter(
         clonePackage: String,
         intent: InstallIntent,
         onResult: (InstallOutcome) -> Unit,
+    ) = install(members, clonePackage, intent, { true }, onResult)
+
+    override fun install(
+        members: List<File>,
+        clonePackage: String,
+        intent: InstallIntent,
+        isEpisodeCurrent: () -> Boolean,
+        onResult: (InstallOutcome) -> Unit,
     ) {
         pendingCancel = false // a fresh install call always starts a new episode
         runner {
@@ -119,6 +127,12 @@ class PreflightInstallAdapter(
                         pendingCancel = false
                         return@runner
                     }
+                    // F1: the caller may have dropped this episode (a Cancel landed
+                    // between its own re-check and this call, and the entry reset
+                    // pendingCancel). Never claim a session whose outcome will be
+                    // discarded; never cancel here, a newer episode may own the live
+                    // session.
+                    if (!isEpisodeCurrent()) return@runner
                     delegate.install(members, clonePackage, intent, onResult)
                 }
             } else {

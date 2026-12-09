@@ -220,8 +220,9 @@ internal fun persistTreeGrant(
 }
 
 /**
- * T9 storage rules for output streams: ENOSPC/EDQUOT ("space"/"quota" reason)
- * -> INSUFFICIENT_STORAGE; every other output failure -> OUTPUT_WRITE_FAILED.
+ * T9 storage rules for output streams: [storageExhausted] decides (ENOSPC/EDQUOT
+ * token or the canonical strerror phrase) -> INSUFFICIENT_STORAGE; every other
+ * output failure -> OUTPUT_WRITE_FAILED.
  */
 internal fun storageFailure(e: IOException, target: String): CloneException =
     if (storageExhausted(e)) {

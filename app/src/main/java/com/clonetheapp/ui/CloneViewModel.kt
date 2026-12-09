@@ -261,7 +261,10 @@ class CloneViewModel(
                 packageFacts = { pkg -> installedApps.packageFacts(pkg) },
                 expectedFacts = { artifactFacts(toInstall) },
             )
-            installAdapter.install(members, spec.clonePackage, intent) { outcome ->
+            // F1: the episode token travels into the adapter claim, which re-checks
+            // it under the claim lock: a Cancel landing between this call and the
+            // claim aborts without a session (and never cancels a newer episode).
+            installAdapter.install(members, spec.clonePackage, intent, { installGeneration == gen }) { outcome ->
                 if (installGeneration != gen) return@install // stale install outcome
                 // B9/A6: the status and PackageManager can disagree; prove identity
                 // off main before rendering.
