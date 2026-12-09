@@ -4,6 +4,7 @@
     <string name="pick_apk_file">Pick an APK file</string>
     <string name="choose_installed">Choose an installed app</string>
     <string name="overflow_glyph">⋮</string>
+    <string name="more_options">More options</string>
     <string name="key_backup">Key backup</string>
     <string name="output_folder">Output folder</string>
     <string name="key_backup_title">Key backup</string>

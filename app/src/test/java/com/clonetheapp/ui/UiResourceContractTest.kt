@@ -102,6 +102,48 @@ class UiResourceContractTest {
         maps("AppFrameworkTextButton", "android:textColor", "@color/on_surface")
     }
 
+    @Test fun `pinned layout IDs remain present`() {
+        val inventory = mapOf(
+            "screen_sources" to setOf("txt_sources_title", "txt_sources_hint", "btn_pick_file", "btn_choose_app", "btn_overflow"),
+            "screen_form" to setOf("txt_form_title", "form_panel", "txt_source_name", "txt_source_pkg", "edt_package", "edt_label", "chk_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run"),
+            "screen_result" to setOf("txt_result_title", "txt_result_artifact", "txt_result_block", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
+            "dialog_key_backup" to setOf("edt_export_passphrase", "btn_export_key", "edt_import_passphrase", "btn_import_key"),
+        )
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        for ((layout, pinned) in inventory) {
+            val elements = parser.parse(File(resDir, "layout/$layout.xml")).getElementsByTagName("*")
+            val actual = (0 until elements.length).mapNotNull { index ->
+                (elements.item(index) as org.w3c.dom.Element)
+                    .getAttributeNS("http://schemas.android.com/apk/res/android", "id")
+                    .takeIf { it.startsWith("@+id/") || it.startsWith("@id/") }
+                    ?.substringAfter('/')
+            }.toSet()
+            assertTrue("$layout missing IDs: ${pinned - actual}", actual.containsAll(pinned))
+        }
+    }
+
+    @Test fun `screen restyle keeps typed controls and ratified action styles`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val material = "com.google.android.material."
+        for ((layout, controls) in mapOf(
+            "screen_sources" to mapOf("btn_pick_file" to "button.MaterialButton", "btn_choose_app" to "button.MaterialButton", "btn_overflow" to "button.MaterialButton"),
+            "screen_form" to mapOf("edt_package" to "textfield.TextInputEditText", "edt_label" to "textfield.TextInputEditText", "chk_keep_label" to "checkbox.MaterialCheckBox"),
+            "screen_result" to mapOf("btn_install" to "button.MaterialButton", "btn_keep" to "button.MaterialButton", "btn_export" to "button.MaterialButton"),
+        )) {
+            val elements = parser.parse(File(resDir, "layout/$layout.xml")).getElementsByTagName("*")
+            val views = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+            for ((id, type) in controls) {
+                assertEquals(id, material + type, views.first { it.getAttributeNS(android, "id") == "@+id/$id" }.tagName)
+            }
+            for (view in views.filter { it.getAttributeNS(android, "id").substringAfter('/') in setOf("btn_cancel", "btn_cancel_run", "btn_new_clone") }) {
+                assertEquals("@style/AppTextButton", view.getAttribute("style"))
+            }
+        }
+    }
+
     @Test fun `pinned screen layouts exist`() {
         for (name in listOf("screen_sources", "screen_form", "screen_result", "dialog_key_backup")) {
             assertTrue("layout $name.xml missing", File(resDir, "layout/$name.xml").isFile)

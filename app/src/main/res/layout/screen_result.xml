@@ -1,77 +1,91 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/background"
     android:fillViewport="true">
-
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
-
+        android:padding="16dp">
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.Material3.CardView.Filled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="0dp"
+            app:cardBackgroundColor="?attr/colorSurfaceContainer">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
         <TextView
             android:id="@+id/txt_result_title"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="20sp"
-            android:textStyle="bold"
-            android:textColor="@color/accent" />
-
+            android:textAppearance="?attr/textAppearanceHeadlineSmall"
+            android:textColor="?attr/colorOnSurface"
+             />
         <TextView
             android:id="@+id/txt_result_artifact"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textSize="13sp"
-            android:typeface="monospace"
-            android:textColor="?android:attr/textColorSecondary" />
-
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:layout_marginTop="16dp" android:typeface="monospace" />
         <TextView
             android:id="@+id/txt_result_block"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textSize="14sp"
-            android:textColor="@color/error" />
-
-        <ProgressBar
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="?attr/colorError"
+            android:layout_marginTop="16dp" android:drawableStart="@drawable/ic_warning" android:drawableTint="?attr/colorError" android:drawablePadding="8dp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+        <com.google.android.material.progressindicator.LinearProgressIndicator
             android:id="@+id/progress_install"
-            style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:indeterminate="true"
             android:visibility="gone" />
-
-        <Button
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_install"
+            style="@style/Widget.Material3.Button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:layout_marginTop="24dp"
-            android:text="@string/install_clone" />
-
-        <Button
+            android:text="@string/install_clone"
+             />
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_keep"
+            style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="@string/keep_device" />
-
-        <Button
+            android:minHeight="48dp"
+            android:layout_marginTop="8dp"
+            android:text="@string/keep_device"
+             />
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_export"
+            style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="@string/export_archive" />
-
-        <Button
+            android:minHeight="48dp"
+            android:layout_marginTop="8dp"
+            android:text="@string/export_archive"
+            android:textColor="?attr/colorOnSurface" app:strokeColor="?attr/colorOutline" />
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_new_clone"
-            style="?android:attr/borderlessButtonStyle"
+            style="@style/AppTextButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:layout_marginTop="24dp"
-            android:text="@string/start_over" />
+            android:text="@string/start_over"
+             />
     </LinearLayout>
 </ScrollView>
