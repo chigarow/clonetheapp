@@ -55,6 +55,13 @@ class InstalledAppPicker(
         }
         val dialog = builder.create()
 
+        // Apply before show(): a mode set after the window is added does not
+        // resize the window for the first IME session (only later ones).
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
+
         fun refresh() {
             val visible = model.visible()
             rows.submit(visible)
@@ -83,10 +90,6 @@ class InstalledAppPicker(
         if (landscape) {
             view.findViewById<View>(R.id.btn_picker_cancel).setOnClickListener { dialog.dismiss() }
         }
-        dialog.window?.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
-        )
     }
 
     /** Rows are lazy per position; icons are loaded and cached per package. */
