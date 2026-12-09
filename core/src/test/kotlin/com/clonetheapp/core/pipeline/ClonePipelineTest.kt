@@ -586,6 +586,18 @@ class ClonePipelineTest {
     }
 
     @Test
+    fun `rebuilt manifest re-read is bounded by MANIFEST_LIMIT`() {
+        val oversized = File(temp.root, "oversized-rebuilt.apk")
+        buildApk(oversized, listOf(deflated("AndroidManifest.xml", ByteArray(MANIFEST_LIMIT + 1))))
+        // Step 5 re-reads what the rebuild wrote: a runaway manifest must fail on
+        // the bound (MALFORMED_AXML), not parse or OOM after an unbounded readBytes().
+        val failure = expectClone(ErrorCode.MALFORMED_AXML, member = "base.apk") {
+            pipeline().requireRebuiltManifest(oversized, "com.example.clone", "base.apk")
+        }
+        assertTrue(failure.detail?.contains("exceeds") == true)
+    }
+
+    @Test
     fun `uses-sdk without numeric minSdkVersion forces v1 set wide`() {
         val src = temp.newFolder("src-strmin")
         val source = splitSet(

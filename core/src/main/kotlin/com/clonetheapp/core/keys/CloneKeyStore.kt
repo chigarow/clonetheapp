@@ -12,6 +12,7 @@ import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
@@ -23,6 +24,13 @@ import javax.crypto.spec.PBEKeySpec
  * partial storage throws INPUT_UNREADABLE and NEVER regenerates a replacement identity
  * (silent key rotation is a spec §5 violation).
  *
+ * Concurrency contract: [loadOrCreate] and [store] share one in-process monitor, so a
+ * load never observes a half-published pair and two first-use loads (or an import
+ * racing a pipeline load) cannot interleave their key/meta publishes. Every store
+ * writes uniquely named temp files before the two ATOMIC_MOVE publishes; the pair is
+ * still two files, so a writer in another process can interleave a mismatched pair,
+ * which [load] refuses typed (INPUT_UNREADABLE) instead of trusting it.
+ *
  * Encrypted backup format: magic | version | salt(16B) | nonce(12B) | ciphertext,
  * PBKDF2WithHmacSHA256 (pinned iteration count), AES-256-GCM, header authenticated as AAD.
  */
@@ -32,7 +40,10 @@ object CloneKeyStore {
     const val NONCE_BYTES = 12
     const val PBKDF2_ITERATIONS = 210_000
 
-    /** Envelope header plus a PKCS12 identity is kilobytes; a few MiB is ample headroom. */
+    /**
+     * Envelope header plus a PKCS12 identity is kilobytes; a few MiB is ample headroom.
+     * Public so a caller's import staging cap can share it.
+     */
     const val MAX_BACKUP_BYTES = 8 * 1024 * 1024
 
     private const val GCM_TAG_BITS = 128
@@ -50,6 +61,7 @@ object CloneKeyStore {
     // AES-GCM layer is keyed by the user's passphrase, not by this constant).
     private const val LOCAL_PASSWORD = "clonetheapp-local-storage"
 
+    @Synchronized
     fun loadOrCreate(dir: File): CloneKeyHandle {
         val keystore = File(dir, KEY_FILE)
         val meta = File(dir, META_FILE)
@@ -132,26 +144,31 @@ object CloneKeyStore {
         return handle
     }
 
+    @Synchronized
     private fun store(dir: File, handle: CloneKeyHandle) {
         val keystore = File(dir, KEY_FILE)
         val meta = File(dir, META_FILE)
-        val tmpKey = File(dir, "$KEY_FILE.tmp")
-        val tmpMeta = File(dir, "$META_FILE.tmp")
         try {
             dir.mkdirs()
-            keystoreOf(handle).store(tmpKey.outputStream(), LOCAL_PASSWORD.toCharArray())
-            tmpMeta.writeText(handle.keyId)
-            // Publish both files only after they are fully written: a crash mid-publish
-            // leaves a partial identity that loadOrCreate refuses to touch, never replaces.
-            Files.move(tmpKey.toPath(), keystore.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            Files.move(tmpMeta.toPath(), meta.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            // Unique per call: a concurrent or crashed writer can never collide with
+            // (or delete) another writer's temp files.
+            val tmpKey = File(dir, "$KEY_FILE.${UUID.randomUUID()}.tmp")
+            val tmpMeta = File(dir, "$META_FILE.${UUID.randomUUID()}.tmp")
+            try {
+                keystoreOf(handle).store(tmpKey.outputStream(), LOCAL_PASSWORD.toCharArray())
+                tmpMeta.writeText(handle.keyId)
+                // Publish both files only after they are fully written: a crash mid-publish
+                // leaves a partial identity that loadOrCreate refuses to touch, never replaces.
+                Files.move(tmpKey.toPath(), keystore.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                Files.move(tmpMeta.toPath(), meta.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                tmpKey.delete()
+                tmpMeta.delete()
+            }
         } catch (e: CloneException) {
             throw e
         } catch (e: Exception) {
             throw CloneException(INPUT_UNREADABLE, keystore.name, "cannot store key identity: ${e.message}")
-        } finally {
-            tmpKey.delete()
-            tmpMeta.delete()
         }
     }
 

@@ -14,6 +14,7 @@ import com.clonetheapp.core.zip.StreamLimiter
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
@@ -263,8 +264,8 @@ internal fun xapkMemberNames(json: ByteArray): List<String> {
  * One top-level apk with no root manifest: a wrapper zip around a single apk.
  * The inner manifest decides the kind - a declared split means flat layout,
  * a plain base means the wrapper itself was the apk's container. Skipped inner
- * entries drain through ONE shared limiter, so per-entry and aggregate caps
- * match the reader's rebuild path (council A2/A1).
+ * entries drain through ONE shared limiter with the per-entry, aggregate and
+ * expansion-ratio caps enforced (council A2/A1).
  */
 internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits = RebuildLimits()): ContainerKind = try {
     ZipFile(file).use { zip ->
@@ -279,7 +280,7 @@ internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits 
                         val doc = AxmlDocument.parse(readBounded(inner, MANIFEST_LIMIT, name))
                         return if (splitDeclared(doc)) ContainerKind.FLAT_APKS else ContainerKind.PLAIN_APK
                     }
-                    probeDrainBounded(inner, limiter, name)
+                    probeDrainBounded(inner, current, limiter, name)
                     current = inner.nextEntry
                 }
                 throw CloneException(INVALID_APK, member = name, detail = "no AndroidManifest.xml")
@@ -292,8 +293,12 @@ internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits 
     throw CloneException(INVALID_APK, member = name, detail = e.message)
 }
 
-/** Drains one skipped probe entry through the scan's shared limiter (per-entry and aggregate caps). */
-private fun probeDrainBounded(input: InputStream, limiter: StreamLimiter, member: String) {
+/**
+ * Drains one skipped probe entry through the scan's shared limiter and ends it
+ * with its compressed size, so the per-entry, aggregate and expansion-ratio
+ * caps all apply to skipped entries (council A2/A1).
+ */
+private fun probeDrainBounded(input: InputStream, entry: ZipEntry, limiter: StreamLimiter, member: String) {
     limiter.beginEntry(member)
     val buffer = ByteArray(64 * 1024)
     while (true) {
@@ -301,6 +306,7 @@ private fun probeDrainBounded(input: InputStream, limiter: StreamLimiter, member
         if (count < 0) break
         limiter.onBytes(count, member)
     }
+    limiter.endEntry(entry.compressedSize, member)
 }
 
 /** True when the manifest declares a split/splitName attribute: a config member, not the base. */

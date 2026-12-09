@@ -3,12 +3,17 @@ package com.clonetheapp.core.keys
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.security.interfaces.RSAPublicKey
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class CloneKeyStoreTest {
     @get:Rule val temp = TemporaryFolder()
@@ -78,6 +83,32 @@ class CloneKeyStoreTest {
             fail("expected CloneException for tampered meta")
         } catch (e: CloneException) {
             assertEquals(INPUT_UNREADABLE, e.code)
+        }
+    }
+
+    @Test
+    fun concurrentCreatesPublishOneCompleteIdentity() {
+        // Two first-use loads race the same empty directory. Both must succeed and
+        // the published key/meta pair must come from one writer: a key from A with
+        // meta from B is a mixed identity (or a thrown partial-storage failure).
+        repeat(8) { round ->
+            val dir = temp.newFolder("race-$round")
+            val start = CountDownLatch(1)
+            val pool = Executors.newFixedThreadPool(2)
+            try {
+                val futures = (1..2).map {
+                    pool.submit(Callable {
+                        start.await()
+                        CloneKeyStore.loadOrCreate(dir)
+                    })
+                }
+                start.countDown()
+                val written = futures.map { it.get(60, TimeUnit.SECONDS).keyId }.toSet()
+                val final = CloneKeyStore.loadOrCreate(dir)
+                assertTrue("final identity must be one of the concurrent writes", final.keyId in written)
+            } finally {
+                pool.shutdownNow()
+            }
         }
     }
 }

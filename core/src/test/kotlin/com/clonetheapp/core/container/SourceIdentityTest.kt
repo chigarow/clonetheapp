@@ -3,6 +3,7 @@ package com.clonetheapp.core.container
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.zip.RebuildLimits
+import com.clonetheapp.core.zip.noisy
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -147,7 +148,9 @@ class SourceIdentityTest {
 
     @Test
     fun `reader-valid archive with cap-under intermediate entries passes pick mining`() {
-        val junk = ByteArray(300 * 1024)
+        // Noisy bytes: incompressible enough that the expansion-ratio cap (100x)
+        // stays far from its bound; only the size caps are under test here.
+        val junk = noisy(300 * 1024)
         // A1 (round 4): members are SIGNED with the shared fixture key, so the
         // reader's validation path (signature verification included) genuinely
         // accepts the archive; unsigned fixtures proved nothing about parity.
@@ -184,7 +187,7 @@ class SourceIdentityTest {
 
     @Test
     fun `skipped inner entries over the aggregate cap fail typed before the manifest`() {
-        val junk = ByteArray(300 * 1024)
+        val junk = noisy(300 * 1024)
         val base = zip(
             "gen-base.apk",
             listOf(
@@ -214,7 +217,8 @@ class SourceIdentityTest {
      * give planLayout's probe its own cap knob (distinct from the member-drain
      * cap) and assert the failure carries the probe's knob — until a real
      * false-pass shows up, this test pins the typed abort and proves its
-     * limiter origin instead.
+     * limiter origin instead. The direct probeSingleApkKind tests at the end
+     * of this file bypass the miner, so they are NOT masked.
      */
     @Test
     fun `single apk probe with a huge first entry fails typed`() {
@@ -241,7 +245,7 @@ class SourceIdentityTest {
 
     @Test
     fun `single apk probe passes a cap-under wrapper`() {
-        val junk = ByteArray(300 * 1024)
+        val junk = noisy(300 * 1024)
         val wrapper = zip(
             "gen-base.apk",
             listOf(
@@ -256,7 +260,7 @@ class SourceIdentityTest {
 
     @Test
     fun `single apk probe applies the aggregate cap across skipped entries`() {
-        val junk = ByteArray(300 * 1024)
+        val junk = noisy(300 * 1024)
         val wrapper = zip(
             "gen-base.apk",
             listOf(
@@ -273,5 +277,62 @@ class SourceIdentityTest {
         expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED, "base.apk") {
             pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024, maxTotalBytes = 1L shl 20))
         }
+    }
+
+    // --- Fix round 6, C1: skipped entries also end under the expansion-ratio cap ---
+
+    @Test
+    fun `skipped member entries enforce the expansion ratio before the manifest`() {
+        val base = zip(
+            "gen-base.apk",
+            listOf(
+                "assets/zeros.bin" to ByteArray(1024 * 1024),
+                "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
+            ),
+        )
+        val config = zip("gen-config.apk", listOf("AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg", split = "config.en")))
+        val file = zip("Photos.apks", listOf("base.apk" to base.readBytes(), "config.en.apk" to config.readBytes()))
+        // Two top-level apks resolve FLAT, so NO probe runs: the miner's own drain
+        // must end the entry and fail on the ratio (default maxExpansionRatio = 100).
+        val failure = expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED, "base.apk") { pkg(file) }
+        assertTrue("ratio abort expected, got: ${failure.detail}", failure.detail.orEmpty().contains("ratio limit"))
+    }
+
+    @Test
+    fun `single apk probe enforces the expansion ratio on skipped entries`() {
+        val wrapper = zip(
+            "gen-base.apk",
+            listOf(
+                "assets/zeros.bin" to ByteArray(1024 * 1024),
+                "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
+            ),
+        )
+        val file = zip("Photos.apks", listOf("base.apk" to wrapper.readBytes()))
+        // Direct probe call: the miner never runs, so no identical miner limiter
+        // can mask a missing probe endEntry.
+        val failure = expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED, "base.apk") {
+            probeSingleApkKind(file, "base.apk")
+        }
+        assertTrue("ratio abort expected, got: ${failure.detail}", failure.detail.orEmpty().contains("ratio limit"))
+    }
+
+    @Test
+    fun `single apk probe enforces the entry cap on skipped entries`() {
+        val wrapper = zip(
+            "gen-base.apk",
+            listOf(
+                "assets/junk1.bin" to ByteArray(8),
+                "assets/junk2.bin" to ByteArray(8),
+                "assets/junk3.bin" to ByteArray(8),
+                "assets/junk4.bin" to ByteArray(8),
+                "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
+            ),
+        )
+        val file = zip("Photos.apks", listOf("base.apk" to wrapper.readBytes()))
+        // Direct probe call, probe-only read: four skipped entries with maxEntries = 3.
+        val failure = expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED, "base.apk") {
+            probeSingleApkKind(file, "base.apk", RebuildLimits(maxEntries = 3))
+        }
+        assertTrue("entry abort expected, got: ${failure.detail}", failure.detail.orEmpty().contains("entry limit"))
     }
 }

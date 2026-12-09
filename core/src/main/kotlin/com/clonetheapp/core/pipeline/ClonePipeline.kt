@@ -134,12 +134,18 @@ class ClonePipeline(
         throw CloneException(INPUT_UNREADABLE, member, "${e.javaClass.simpleName} reading manifest: ${e.message}")
     }
 
-    private fun requireRebuiltManifest(rebuilt: File, clonePackage: String, member: String) {
+    /**
+     * Step-5 structural check on the rebuilt member. The manifest is re-read under
+     * [MANIFEST_LIMIT], so a runaway rebuilt manifest fails MALFORMED_AXML on the
+     * bound instead of being read whole (A4 residual). A manifest that parses but
+     * carries the wrong package stays REBUILD_VALIDATION_FAILED.
+     */
+    internal fun requireRebuiltManifest(rebuilt: File, clonePackage: String, member: String) {
         val bytes = try {
             ZipFile(rebuilt).use { zip ->
                 val entry = zip.getEntry(MANIFEST_ENTRY)
                     ?: throw validation(member, "rebuilt APK lost its AndroidManifest.xml")
-                zip.getInputStream(entry).use { it.readBytes() }
+                zip.getInputStream(entry).use { readBounded(it, MANIFEST_LIMIT, member, MALFORMED_AXML) }
             }
         } catch (e: IOException) {
             throw validation(member, "rebuilt APK is not a readable archive: ${e.message}")
