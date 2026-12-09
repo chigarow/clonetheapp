@@ -10,6 +10,9 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import android.widget.ImageView
 import android.widget.ListView
 import android.widget.TextView
@@ -72,6 +75,26 @@ class InstalledAppPicker(
         }
         refresh()
         dialog.show()
+        dialog.window?.let { window ->
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            val decor = window.decorView
+            val baseLeft = view.paddingLeft
+            val baseTop = view.paddingTop
+            val baseRight = view.paddingRight
+            val baseBottom = view.paddingBottom
+            ViewCompat.setOnApplyWindowInsetsListener(decor) { _, insets ->
+                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                view.setPadding(
+                    baseLeft + bars.left,
+                    baseTop + bars.top,
+                    baseRight + bars.right,
+                    baseBottom + maxOf(bars.bottom, ime.bottom),
+                )
+                insets
+            }
+            ViewCompat.requestApplyInsets(decor)
+        }
     }
 
     /** Rows are lazy per position; icons are loaded and cached per package. */
