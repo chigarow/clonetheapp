@@ -6,8 +6,12 @@ coroutines = "1.11.0"
 apksig = "8.13.2"
 apkzlib = "8.13.2"
 junit = "4.13.2"
+material = "1.14.0"
+appcompat = "1.8.0"
 
 [libraries]
+material = { module = "com.google.android.material:material", version.ref = "material" }
+appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
 apksig = { module = "com.android.tools.build:apksig", version.ref = "apksig" }
 apkzlib = { module = "com.android.tools.build:apkzlib", version.ref = "apkzlib" }
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }

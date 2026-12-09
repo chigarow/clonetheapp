@@ -22,5 +22,7 @@ kotlin { jvmToolchain(21) }
 dependencies {
     implementation(project(":core"))
     implementation(libs.coroutines.android)
+    implementation(libs.material)
+    implementation(libs.appcompat)
     testImplementation(libs.junit)
 }
