@@ -78,14 +78,15 @@ class InstalledAppPicker(
         dialog.window?.let { window ->
             WindowCompat.setDecorFitsSystemWindows(window, false)
             val decor = window.decorView
-            val baseLeft = view.paddingLeft
-            val baseTop = view.paddingTop
-            val baseRight = view.paddingRight
-            val baseBottom = view.paddingBottom
+            val content = window.findViewById<View>(android.R.id.content)
+            val baseLeft = content.paddingLeft
+            val baseTop = content.paddingTop
+            val baseRight = content.paddingRight
+            val baseBottom = content.paddingBottom
             ViewCompat.setOnApplyWindowInsetsListener(decor) { _, insets ->
                 val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
                 val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-                view.setPadding(
+                content.setPadding(
                     baseLeft + bars.left,
                     baseTop + bars.top,
                     baseRight + bars.right,
