@@ -87,16 +87,25 @@ interface InstallSessionProvider {
 
 /**
  * B3/A5: a status broadcast's EXTRA_INTENT is untrusted data (session ids are
- * small and predictable). A confirmation component is trusted only when it is a
+ * small and predictable). A confirmation target is trusted only when it is a
  * system/privileged app OR holds INSTALL_PACKAGES: the permissioncontroller /
  * packageinstaller confirm UI does not itself install (the system server does),
  * so an INSTALL_PACKAGES-only rule dropped the legitimate actor (device-proven).
+ *
+ * The target is the confirm Intent's component package when present, else its
+ * explicit package. The platform builds the pending-action confirm as
+ * new Intent(ACTION_CONFIRM_INSTALL).setPackage(getPackageInstallerPackageName())
+ * with NO component (AOSP frameworks/base PackageInstallerSession
+ * .sendPendingUserActionIntent, Android 13..master), so the intent package is
+ * the normal source on device; the packageinstaller app is a system app and
+ * passes the rule above. No target at all, or a foreign one, still drops.
  */
 internal fun trustedConfirmTarget(
     componentPackage: String?,
+    intentPackage: String? = null,
     isInstaller: (String) -> Boolean,
     isSystem: (String) -> Boolean,
-): String? = componentPackage?.takeIf { isInstaller(it) || isSystem(it) }
+): String? = (componentPackage ?: intentPackage)?.takeIf { isInstaller(it) || isSystem(it) }
 
 /**
  * A5: whether [packageName] is a system/privileged app. FLAG_UPDATED_SYSTEM_APP
@@ -391,16 +400,21 @@ class AndroidInstallAdapter(context: Context) : InstallAdapter {
             val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
             val sessionId = intent.getIntExtra(EXTRA_SESSION_ID, 0)
             val confirm = intent.confirmIntentExtra()
-            // B3/A5: never launch a component a spoofed broadcast supplied; the
-            // legitimate system confirm UI is accepted without INSTALL_PACKAGES.
+            // B3/A5: never launch a component a spoofed broadcast supplied (the
+            // platform confirm intent is package-scoped, so the explicit package
+            // is the fallback target); the legitimate system confirm UI is
+            // accepted without INSTALL_PACKAGES.
+            val confirmComponent = confirm?.component?.packageName
+            val confirmPackage = confirm?.getPackage()
             val pm = appContext.packageManager
             val trustedPackage = trustedConfirmTarget(
-                confirm?.component?.packageName,
+                confirmComponent,
+                confirmPackage,
                 isInstaller = { pkg -> pm.checkPermission(Manifest.permission.INSTALL_PACKAGES, pkg) == PackageManager.PERMISSION_GRANTED },
                 isSystem = { pkg -> isSystemConfirmComponent(pm, pkg) },
             )
             if (confirm != null && trustedPackage == null) {
-                Log.w(TAG, "dropped status: untrusted confirm component ${confirm.component?.packageName}")
+                Log.w(TAG, "dropped status: untrusted confirm target ${confirmComponent ?: confirmPackage}")
                 return
             }
             val sender = if (confirm != null) {

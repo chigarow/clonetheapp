@@ -6,11 +6,15 @@ import org.junit.Test
 
 /**
  * B3 (bug hunt): the app-local status broadcast can be spoofed (predictable
- * session ids), so its EXTRA_INTENT is untrusted. Only a confirmation component
+ * session ids), so its EXTRA_INTENT is untrusted. Only a confirmation target
  * held by an installer-privileged package, or a system/privileged app (the
  * permissioncontroller/packageinstaller confirm UI does not itself hold
  * INSTALL_PACKAGES; the system server performs the install), may be wrapped and
  * launched.
+ *
+ * The platform's pending-action confirm intent is package-scoped and has NO
+ * component (AOSP PackageInstallerSession.sendPendingUserActionIntent), so the
+ * trust target falls back to the intent package when the component is absent.
  *
  * A5 (round 2): below API 33 ContextCompat RECEIVER_NOT_EXPORTED is ignored, so
  * the status receiver is registered with a signature-protected custom permission
@@ -50,8 +54,50 @@ class InstallStatusTrustTest {
     }
 
     @Test
-    fun `componentless confirm intent is dropped`() {
-        assertNull(trustedConfirmTarget(null, isInstaller = { true }, isSystem = { true }))
+    fun `componentless confirm intent is dropped when it has no package either`() {
+        assertNull(trustedConfirmTarget(null, null, isInstaller = { true }, isSystem = { true }))
+    }
+
+    // --- platform pending-action shape (AOSP sendPendingUserActionIntent): package, no component ---
+
+    private val platformIsSystem: (String) -> Boolean = { it == "com.google.android.packageinstaller" }
+
+    @Test
+    fun `componentless platform confirm intent package is trusted when system`() {
+        assertEquals(
+            "com.google.android.packageinstaller",
+            trustedConfirmTarget(
+                componentPackage = null,
+                intentPackage = "com.google.android.packageinstaller",
+                isInstaller = { false },
+                isSystem = platformIsSystem,
+            ),
+        )
+    }
+
+    @Test
+    fun `componentless confirm intent with a foreign package is dropped`() {
+        assertNull(
+            trustedConfirmTarget(
+                componentPackage = null,
+                intentPackage = "com.evil.app",
+                isInstaller = { false },
+                isSystem = platformIsSystem,
+            ),
+        )
+    }
+
+    @Test
+    fun `componented confirm stays authoritative over a trusted intent package`() {
+        assertNull(
+            "a supplied foreign component must never be launched, even when the intent package is trusted",
+            trustedConfirmTarget(
+                componentPackage = "com.evil.app",
+                intentPackage = "com.google.android.packageinstaller",
+                isInstaller = { false },
+                isSystem = platformIsSystem,
+            ),
+        )
     }
 
     // --- registration guard seam: API 26-32 permission vs 33+ flag ---
