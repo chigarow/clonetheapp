@@ -80,6 +80,10 @@ class PreflightInstallAdapter(
 ) : InstallAdapter {
     @Volatile private var pendingCancel = false // a cancel that landed while the probe ran
 
+    // B2: the final re-check + delegate.install must be atomic against cancel,
+    // or a cancel lands between them and the delegate still mints a session.
+    private val claimLock = Any()
+
     override fun install(
         members: List<File>,
         clonePackage: String,
@@ -106,14 +110,17 @@ class PreflightInstallAdapter(
                 probe.newVersionCode, probe.revisions,
             )
             if (blockers.isEmpty()) {
-                // Alpha fix: the pendingCancel read above predates the (possibly
-                // slow) policy check; re-check right before the delegate mints
-                // its fresh claim so a cancel landing in that window is observed.
-                if (pendingCancel) {
-                    pendingCancel = false
-                    return@runner
+                // B2: hold the same monitor cancelActiveSession takes, so the
+                // re-check and the delegate's episode claim cannot interleave
+                // with a cancel. A cancel lands either fully before (no session)
+                // or fully after (it abandons the delegate's live session).
+                synchronized(claimLock) {
+                    if (pendingCancel) {
+                        pendingCancel = false
+                        return@runner
+                    }
+                    delegate.install(members, clonePackage, intent, onResult)
                 }
-                delegate.install(members, clonePackage, intent, onResult)
             } else {
                 postOutcome { onResult(InstallOutcome.Failed(blockers.first())) }
             }
@@ -121,7 +128,11 @@ class PreflightInstallAdapter(
     }
 
     override fun cancelActiveSession() {
-        pendingCancel = true
-        delegate.cancelActiveSession()
+        // B2: same monitor as the claim site — cancel either precedes the claim
+        // entirely or abandons the session it created; never in between.
+        synchronized(claimLock) {
+            pendingCancel = true
+            delegate.cancelActiveSession()
+        }
     }
 }

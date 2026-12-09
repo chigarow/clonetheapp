@@ -8,7 +8,11 @@ import com.clonetheapp.core.error.ErrorCode.TARGET_SDK_INSTALL_BLOCKED
 import com.clonetheapp.core.error.ErrorCode.UPDATE_SIGNER_MISMATCH
 import com.clonetheapp.core.error.ErrorCode.VERSION_OR_REVISION_DOWNGRADE
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -187,7 +191,7 @@ class InstallPreflightTest {
         var outcome: com.clonetheapp.adapters.InstallOutcome? = null
         adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.FreshInstall) { outcome = it }
         assertEquals(1, delegate.calls)
-        assertEquals(com.clonetheapp.adapters.InstallOutcome.Success, outcome)
+        assertEquals(com.clonetheapp.adapters.InstallOutcome.Success(), outcome)
     }
 
     // --- FIX 4: preflight fail-closed ---
@@ -233,7 +237,7 @@ class InstallPreflightTest {
         var outcome: com.clonetheapp.adapters.InstallOutcome? = null
         adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.FreshInstall) { outcome = it }
         assertEquals("a fresh episode after an idle cancel must install", 1, delegate.calls)
-        assertEquals(com.clonetheapp.adapters.InstallOutcome.Success, outcome)
+        assertEquals(com.clonetheapp.adapters.InstallOutcome.Success(), outcome)
     }
 
     // --- alpha fix: cancel landing between the pendingCancel read and delegate.install ---
@@ -267,6 +271,56 @@ class InstallPreflightTest {
         assertEquals("a cancel in the read->install window must not mint a fresh claim", 0, delegate.calls)
     }
 
+    // B2 (bug hunt): the last re-check and the delegate call must be atomic with cancel.
+    // A cancel landing after the re-check but before the delegate's fresh episode claim
+    // still minted an install session on the old code.
+
+    @Test
+    fun `cancel cannot complete between the final re-check and the delegate install`() {
+        val delegate = BlockingInstall()
+        val probe = PreflightProbe(facts(30), deviceApi = 33, freeBytes = 100,
+            installedSignerMatches = null, installedVersionCode = null, newVersionCode = 5, revisions = null)
+        val adapter = PreflightInstallAdapter(InstallPreflight(), { _, _ -> probe }, delegate)
+        val worker = Thread {
+            adapter.install(listOf(File("base.apk")), "com.clone", InstallIntent.FreshInstall) { }
+        }
+        worker.start()
+        assertTrue("the delegate install must be entered", delegate.entered.await(5, TimeUnit.SECONDS))
+
+        val cancelDone = CountDownLatch(1)
+        val canceler = Thread {
+            adapter.cancelActiveSession()
+            cancelDone.countDown()
+        }
+        canceler.start()
+        // The old code let cancel return while the delegate was still claiming the
+        // episode, so the claim landed AFTER the cancel: a live session for a dead
+        // episode. The monitor must hold cancel until the delegate has been called.
+        val returnedWhileInstalling = cancelDone.await(250, TimeUnit.MILLISECONDS)
+        delegate.release.countDown()
+        canceler.join(5000)
+        worker.join(5000)
+        assertFalse(
+            "cancel must not complete between the last re-check and the delegate's episode claim",
+            returnedWhileInstalling,
+        )
+    }
+
+    private class BlockingInstall : com.clonetheapp.adapters.InstallAdapter {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+
+        override fun install(
+            members: List<File>,
+            clonePackage: String,
+            intent: InstallIntent,
+            onResult: (com.clonetheapp.adapters.InstallOutcome) -> Unit,
+        ) {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+    }
+
     private class RecordingInstall : com.clonetheapp.adapters.InstallAdapter {
         var calls = 0
         override fun install(
@@ -276,7 +330,7 @@ class InstallPreflightTest {
             onResult: (com.clonetheapp.adapters.InstallOutcome) -> Unit,
         ) {
             calls++
-            onResult(com.clonetheapp.adapters.InstallOutcome.Success)
+            onResult(com.clonetheapp.adapters.InstallOutcome.Success())
         }
     }
 }

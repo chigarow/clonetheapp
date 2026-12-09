@@ -8,6 +8,7 @@ import com.clonetheapp.core.container.ApkSource
 import com.clonetheapp.core.container.DeviceProfile
 import com.clonetheapp.core.container.containerManifestPackage
 import com.clonetheapp.core.error.CloneException
+import com.clonetheapp.core.error.ErrorCode.ARCHIVE_LIMIT_EXCEEDED
 import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
 import com.clonetheapp.core.zip.RebuildLimits
 import com.clonetheapp.domain.SourceSummary
@@ -114,12 +115,12 @@ class SafSourceAdapter(
         // counter resets; the display name stays for traceability.
         val staged = File(picksDir, stagedPickName(name))
         try {
-            // B4: a null stream (or a throw) is a typed failure, never `!!`.
+            // B4: a null stream (or a throw) is a typed failure, never `!!`; the
+            // copy is capped at the container aggregate limit and a failed staging
+            // deletes its partial file (stageBounded owns that cleanup).
             val input = resolver.openInputStream(picked)
                 ?: throw CloneException(INPUT_UNREADABLE, member = name, detail = "SAF stream unavailable")
-            input.use { source ->
-                staged.outputStream().use { source.copyTo(it, COPY_BUFFER_BYTES) }
-            }
+            stageBounded(input, staged, limits.maxTotalBytes, name, ARCHIVE_LIMIT_EXCEEDED)
         } catch (e: IOException) {
             onError(CloneException(INPUT_UNREADABLE, member = name, detail = "${e.javaClass.simpleName} staging $name: ${e.message}"))
             return
@@ -130,6 +131,7 @@ class SafSourceAdapter(
         val pkg = try {
             containerManifestPackage(staged, device, limits)
         } catch (e: CloneException) {
+            staged.delete() // B4: unreadable container leaves no staged junk behind
             onError(e)
             return
         }

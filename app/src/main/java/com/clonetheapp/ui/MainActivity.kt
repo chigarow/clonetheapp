@@ -26,6 +26,7 @@ import com.clonetheapp.adapters.SafSourceAdapter
 import com.clonetheapp.core.container.ApkSource
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.container.DeviceProfile
+import com.clonetheapp.core.container.MemberFacts
 import com.clonetheapp.core.container.MemberInspector
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
@@ -86,16 +87,23 @@ class MainActivity : AppCompatActivity() {
     private val realRun: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact = { spec, onProgress ->
         withContext(Dispatchers.Default) {
             onProgress(getString(R.string.stage_cloning), 15)
-            val source = pipelineSource
-                ?: pipelineInstalledPkg?.let { pkg -> realInstalled.captureInstalled(pkg, workDir()) }
-                ?: throw CloneException(ErrorCode.INPUT_UNREADABLE, member = "source", detail = "no clone source picked")
-            pipeline.run(
-                source,
-                spec,
-                workDir(),
-                output.clonesDir(),
-                DeviceProfile(Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT, resources.displayMetrics.densityDpi),
-            )
+            // B1: every run owns a unique scratch dir; two runs can never overwrite
+            // each other's staged members. The dir dies with the run (any terminal).
+            val scratch = newRunDir(cacheDir)
+            try {
+                val source = pipelineSource
+                    ?: pipelineInstalledPkg?.let { pkg -> realInstalled.captureInstalled(pkg, scratch) }
+                    ?: throw CloneException(ErrorCode.INPUT_UNREADABLE, member = "source", detail = "no clone source picked")
+                pipeline.run(
+                    source,
+                    spec,
+                    scratch,
+                    output.clonesDir(),
+                    DeviceProfile(Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT, resources.displayMetrics.densityDpi),
+                )
+            } finally {
+                scratch.deleteRecursively()
+            }
         }
     }
 
@@ -106,15 +114,28 @@ class MainActivity : AppCompatActivity() {
 
     private val installRequestCode = 4001
 
+    @Suppress("DEPRECATION") // custom non-config retention is the sanctioned plain-field pattern here
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        vm = CloneViewModel(
+        val retained = lastCustomNonConfigurationInstance as? CloneViewModel
+        vm = retained ?: CloneViewModel(
             saf = realSaf,
             installedApps = realInstalled,
             installAdapter = installAdapter,
             output = output,
             runPipeline = realRun,
         )
+        // B1: a recreated Activity adopts the live VM (state + running pipeline +
+        // pending install survive) and rebinds the Activity-bound seams to itself.
+        if (retained != null) retained.rebind(realSaf, output, realRun)
+        bindSinks()
+        render()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onRetainCustomNonConfigurationInstance(): Any = vm
+
+    private fun bindSinks() {
         vm.onUpdate = { runOnUiThread { render() } }
         // The VM marshals this to main; the store fires it from the io worker.
         vm.onOutputRevoked = { AndroidOutputStore.revokedPrompt(this, output) }
@@ -123,7 +144,6 @@ class MainActivity : AppCompatActivity() {
             pipelineSource = ApkSource.FileSource(staged)
             pipelineInstalledPkg = null
         }
-        render()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -143,8 +163,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun keysDir(): File = File(applicationContext.filesDir, "keys")
 
-    private fun workDir(): File = File(cacheDir, "pipeline-run").apply { mkdirs() }
-
     private fun runOffMain(runnable: Runnable) {
         Thread(runnable, "install-preflight").apply { isDaemon = true }.start()
     }
@@ -159,48 +177,52 @@ class MainActivity : AppCompatActivity() {
      * installed clone's version/signer match. A null probe (unreadable members)
      * fails closed in the adapter as a typed INPUT_UNREADABLE blocker.
      */
-    private fun preflightProbe(members: List<File>, clonePackage: String): PreflightProbe? {
+    private fun preflightProbe(members: List<File>, clonePackage: String): PreflightProbe? = runCatching {
+        // B5: EVERY platform surprise (empty signing history, a throwing PM stub,
+        // StatFs) maps to the null probe the adapter types as INPUT_UNREADABLE;
+        // nothing may kill the probe thread and leave InstallPending stuck.
         val inspector = MemberInspector()
         val base = try {
             members.asSequence().map { inspector.inspect(it) }.firstOrNull { it.splitName == null }
         } catch (e: CloneException) {
             null // the session's platform parse will type the real failure
-        } ?: return null
-        val pm = packageManager
-        val installed = try {
-            if (Build.VERSION.SDK_INT >= 28) {
-                pm.getPackageInfo(clonePackage, PackageManager.GET_SIGNING_CERTIFICATES)
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(clonePackage, PackageManager.GET_SIGNATURES)
-            }
-        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
-            null
         }
-        val installedVersionCode = installed?.let {
-            if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong()
-        }
-        val installedSignerMatches = installed?.let { info ->
-            val installedKeyId = if (Build.VERSION.SDK_INT >= 28) {
-                val signing = info.signingInfo ?: return@let null
-                if (signing.hasMultipleSigners()) null
-                else certKeyId(signing.signingCertificateHistory[0])
-            } else {
-                @Suppress("DEPRECATION")
-                info.signatures?.firstOrNull()?.let(::certKeyId)
-            }
-            installedKeyId?.let { it == base.signerCertSha256 }
-        }
-        val freeBytes = android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes
-        return PreflightProbe(
-            facts = base,
+        probeFrom(
+            base = base,
             deviceApi = Build.VERSION.SDK_INT,
-            freeBytes = freeBytes,
-            installedSignerMatches = installedSignerMatches,
-            installedVersionCode = installedVersionCode,
-            newVersionCode = base.versionCode,
-            revisions = null, // the installed revisionCode is not publicly readable
+            freeBytes = android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes,
+            installed = installedFacts(clonePackage),
         )
+    }.getOrNull()
+
+    /** The installed clone's version/signer facts; null when the package is absent. */
+    private fun installedFacts(clonePackage: String): InstalledFacts? = try {
+        val pm = packageManager
+        val info = if (Build.VERSION.SDK_INT >= 28) {
+            pm.getPackageInfo(clonePackage, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(clonePackage, PackageManager.GET_SIGNATURES)
+        }
+        val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        if (Build.VERSION.SDK_INT >= 28) {
+            val signing = info.signingInfo
+            InstalledFacts(
+                versionCode = versionCode,
+                signerKeyId = if (signing == null || signing.hasMultipleSigners()) {
+                    null
+                } else {
+                    // B5: an empty history is "unknown", never an index crash.
+                    signing.signingCertificateHistory.firstOrNull()?.let(::certKeyId)
+                },
+                hasMultipleSigners = signing?.hasMultipleSigners() ?: false,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            InstalledFacts(versionCode, info.signatures?.firstOrNull()?.let(::certKeyId), hasMultipleSigners = false)
+        }
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
     }
 
     private fun certKeyId(signature: android.content.pm.Signature): String? = try {
@@ -362,6 +384,8 @@ class MainActivity : AppCompatActivity() {
             is CloneState.Done -> {
                 title.setText(R.string.result_ready)
                 buttons.forEach { it.visibility = View.VISIBLE; it.isEnabled = true }
+                // B6: an export pick in flight keeps its control disabled until the callback.
+                findViewById<Button>(R.id.btn_export).isEnabled = !vm.exportInFlight
                 artifactView.text = artifactLine(state.artifact)
                 state.installBlockedBy?.let { code ->
                     // ponytail: getIdentifier over a generated 42-entry string map; a
@@ -420,6 +444,32 @@ class MainActivity : AppCompatActivity() {
  */
 internal fun installLaunchAction(state: CloneState, alreadyLaunched: Boolean): android.content.IntentSender? =
     if (state is CloneState.InstallPending && !alreadyLaunched) state.intentSender else null
+
+/** B5: installed-clone facts; [signerKeyId] null = unknown (empty history / multiple signers). */
+internal data class InstalledFacts(val versionCode: Long?, val signerKeyId: String?, val hasMultipleSigners: Boolean)
+
+/**
+ * B5: pure probe assembly from already-gathered platform facts (JVM-testable).
+ * A null [base] fails closed as the null probe; an absent package is a normal
+ * probe with unknown signer/version.
+ */
+internal fun probeFrom(base: MemberFacts?, deviceApi: Int, freeBytes: Long, installed: InstalledFacts?): PreflightProbe? {
+    val facts = base ?: return null
+    val signerMatches = installed?.takeUnless { it.hasMultipleSigners }?.signerKeyId?.let { it == facts.signerCertSha256 }
+    return PreflightProbe(
+        facts = facts,
+        deviceApi = deviceApi,
+        freeBytes = freeBytes,
+        installedSignerMatches = signerMatches,
+        installedVersionCode = installed?.versionCode,
+        newVersionCode = facts.versionCode,
+        revisions = null, // the installed revisionCode is not publicly readable
+    )
+}
+
+/** B1: unique per-run scratch under the cache dir; UUID names keep overlapping runs disjoint. */
+internal fun newRunDir(cacheDir: File): File =
+    File(cacheDir, "pipeline-run-" + java.util.UUID.randomUUID()).apply { mkdirs() }
 
 private fun CloneArtifact.outermostFile(): File = when (this) {
     is CloneArtifact.SingleApk -> file

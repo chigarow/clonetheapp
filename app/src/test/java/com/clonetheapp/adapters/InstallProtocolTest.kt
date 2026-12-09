@@ -142,7 +142,7 @@ class InstallProtocolTest {
         coordinator.onStatus(PackageInstaller.STATUS_SUCCESS, null, confirmSender = null, statusSessionId = 999)
         assertEquals("a foreign session id must not complete this episode", emptyList<InstallOutcome>(), outcomes)
         coordinator.onStatus(PackageInstaller.STATUS_SUCCESS, null, confirmSender = null, statusSessionId = 1)
-        assertEquals(InstallOutcome.Success, outcomes.single())
+        assertEquals(InstallOutcome.Success(), outcomes.single())
     }
 
     @Test
@@ -194,7 +194,7 @@ class InstallProtocolTest {
     fun `success completes and clears the journal`() {
         start(member("base.apk", 1))
         coordinator.onStatus(PackageInstaller.STATUS_SUCCESS, null, confirmSender = null, statusSessionId = 1)
-        assertEquals(InstallOutcome.Success, outcomes.single())
+        assertEquals(InstallOutcome.Success(), outcomes.single())
         assertEquals(emptyList<Int>(), provider.abandoned)
         assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
     }

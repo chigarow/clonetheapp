@@ -25,7 +25,16 @@ sealed interface CloneState {
      */
     data class InstallPending(val intentSender: IntentSender? = null) : CloneState
 
-    data class Done(val artifact: CloneArtifact, val installBlockedBy: ErrorCode?) : CloneState
+    /**
+     * [installReconciled]: the install status reported a failure but PackageManager
+     * proved the clone present; the result is still a success (B9), flagged so the
+     * reconciliation stays visible in the result model.
+     */
+    data class Done(
+        val artifact: CloneArtifact,
+        val installBlockedBy: ErrorCode?,
+        val installReconciled: Boolean = false,
+    ) : CloneState
     data class Failed(val code: ErrorCode, val member: String? = null) : CloneState
 }
 
@@ -43,7 +52,7 @@ sealed interface CloneEvent {
     data object InstallRequested : CloneEvent
     /** Null sender in tests/fakes; the real sender arrives from the install adapter (T12). */
     data class InstallUserActionReady(val intentSender: IntentSender?) : CloneEvent
-    data class InstallCompleted(val blockedBy: ErrorCode? = null) : CloneEvent
+    data class InstallCompleted(val blockedBy: ErrorCode? = null, val reconciled: Boolean = false) : CloneEvent
     data class Succeeded(val artifact: CloneArtifact) : CloneEvent
     data class Failure(val code: ErrorCode, val member: String? = null) : CloneEvent
     data object Canceled : CloneEvent
@@ -112,7 +121,7 @@ class CloneStateMachine {
                 // T12 (pendingSender refresh per install): a consumed episode's sender
                 // must never ride into the next one; PackageInstaller senders are one-shot.
                 pendingSender = null
-                lastArtifact?.let { CloneState.Done(it, e.blockedBy) } ?: s
+                lastArtifact?.let { CloneState.Done(it, e.blockedBy, e.reconciled) } ?: s
             } else {
                 s
             }

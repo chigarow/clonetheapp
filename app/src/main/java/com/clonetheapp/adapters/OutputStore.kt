@@ -77,7 +77,9 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         }
         mirrorToTree(stored)
         return listOf(stored)
-    }    override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
+    }
+
+    override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
         pendingExport = onResult
         pendingExportFile = artifact.outermostFile()
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -94,7 +96,13 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         val source = pendingExportFile
         pendingExport = null
         pendingExportFile = null
-        if (uri == null || callback == null || source == null) return // user canceled: drop, no error
+        if (callback == null || source == null) return
+        if (uri == null) {
+            // B6: the canceled pick is an exit path — report it so the shell
+            // re-enables the export control instead of leaving it disabled.
+            main.post { callback(Result.success(Unit)) }
+            return
+        }
         Thread {
             val result = runCatching {
                 activity.contentResolver.openOutputStream(uri)!!.use { out ->
@@ -115,12 +123,18 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
 
     /** Routes from MainActivity.onActivityResult (request code [REQUEST_TREE]). */
     fun onTreePicked(uri: Uri?) {
-        if (uri == null) return
-        activity.contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        val picked = uri ?: return
+        persistTreeGrant(
+            uri = picked.toString(),
+            takePermission = {
+                activity.contentResolver.takePersistableUriPermission(
+                    picked,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            },
+            persist = { prefs.edit().putString(KEY_TREE, it).apply() },
+            onFailure = { treeRevokedCallback?.invoke(it) },
         )
-        prefs.edit().putString(KEY_TREE, uri.toString()).apply()
     }
 
     private fun mirrorToTree(stored: File) {
@@ -165,6 +179,26 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
                 .show()
         }
     }
+}
+
+/**
+ * B7: persists a picked SAF tree only when the platform grants persistable
+ * access. takePersistableUriPermission can throw on the main thread for a URI
+ * without a persistable grant; that must become the typed re-prompt (and the URI
+ * must not be stored), never a crash.
+ */
+internal fun persistTreeGrant(
+    uri: String?,
+    takePermission: () -> Unit,
+    persist: (String) -> Unit,
+    onFailure: (CloneException) -> Unit,
+) {
+    if (uri == null) return
+    if (runCatching(takePermission).isFailure) {
+        onFailure(CloneException(OUTPUT_WRITE_FAILED, member = uri, detail = "store folder grant failed"))
+        return
+    }
+    persist(uri)
 }
 
 /**

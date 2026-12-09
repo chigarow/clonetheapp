@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -93,6 +94,34 @@ class OutputStoreErrorMappingTest {
         assertEquals(OUTPUT_WRITE_FAILED, (state as CloneState.Failed).code)
     }
 
+    // --- B7 (bug hunt): a refused persistable grant is typed, never a main-thread crash ---
+
+    @Test
+    fun `refused tree grant fires the typed revoke callback and persists nothing`() {
+        var persisted: String? = null
+        val failures = mutableListOf<CloneException>()
+        persistTreeGrant(
+            uri = "content://tree/x",
+            takePermission = { throw SecurityException("no persistable grant") },
+            persist = { persisted = it },
+            onFailure = { failures += it },
+        )
+        assertNull("a refused grant must not persist the tree", persisted)
+        assertEquals(OUTPUT_WRITE_FAILED, failures.single().code)
+    }
+
+    @Test
+    fun `granted tree persists the uri`() {
+        var persisted: String? = null
+        persistTreeGrant(
+            uri = "content://tree/x",
+            takePermission = { },
+            persist = { persisted = it },
+            onFailure = { error("unexpected failure") },
+        )
+        assertEquals("content://tree/x", persisted)
+    }
+
     // --- FIX (round 2): the tree-revoke callback must be marshaled to main ---
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -136,7 +165,7 @@ class OutputStoreErrorMappingTest {
                         clonePackage: String,
                         intent: InstallIntent,
                         onResult: (InstallOutcome) -> Unit,
-                    ) = onResult(InstallOutcome.Success)
+                    ) = onResult(InstallOutcome.Success())
                 },
                 output = revokeDuringKeep,
                 runPipeline = { spec, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
@@ -188,7 +217,7 @@ private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
             clonePackage: String,
             intent: InstallIntent,
             onResult: (InstallOutcome) -> Unit,
-        ) = onResult(InstallOutcome.Success)
+        ) = onResult(InstallOutcome.Success())
     },
     output = output,
     runPipeline = { spec, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },

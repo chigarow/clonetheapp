@@ -1,14 +1,17 @@
 package com.clonetheapp.adapters
 
+import android.Manifest
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import com.clonetheapp.core.error.ErrorCode
 import java.io.Closeable
 
@@ -24,7 +27,8 @@ sealed interface InstallOutcome {
     /** Null sender only in fakes/tests (IntentSender is not JVM-constructible); real flows carry the sender. */
     data class PendingUserAction(val intentSender: IntentSender?) : InstallOutcome
     data class Failed(val code: ErrorCode) : InstallOutcome
-    data object Success : InstallOutcome
+    /** [reconciled]: the status said failure but PackageManager proved the package installed (B9). */
+    data class Success(val reconciled: Boolean = false) : InstallOutcome
 }
 
 /**
@@ -62,6 +66,15 @@ interface InstallSessionProvider {
     /** The status receiver handed to commit(); the platform fills its extras. */
     fun statusReceiverFor(sessionId: Int): IntentSender?
 }
+
+/**
+ * B3: a status broadcast's EXTRA_INTENT is untrusted data (session ids are small
+ * and predictable, and older platforms had no unexported-registration flag). Only
+ * a confirmation component held by an INSTALL_PACKAGES holder may be wrapped into
+ * a PendingIntent and launched; anything else is dropped.
+ */
+internal fun trustedConfirmTarget(componentPackage: String?, isInstaller: (String) -> Boolean): String? =
+    componentPackage?.takeIf(isInstaller)
 
 /**
  * Typed mapping of a PackageInstaller status failure to an ErrorCode. This is the
@@ -123,16 +136,6 @@ class SessionJournal(private val file: File) {
     }
 }
 
-/**
- * The pinned PackageInstaller session protocol (plan Task 12), testable against
- * fakes: unique member names, openWrite -> complete streaming -> fsync -> close
- * -> single commit(status receiver); journal install-sessions.json; status
- * callback maps failures to typed codes; cancel abandons; reconciliation on
- * start preserves sessions awaiting user action and abandons failed/canceled/stale.
- *
- * One install runs at a time (the VM's generation guards already serialize
- * episodes); status events for any other session are ignored.
- */
 /**
  * The pinned PackageInstaller session protocol (plan Task 12), testable against
  * fakes: unique member names, openWrite -> complete streaming -> fsync -> close
@@ -237,7 +240,7 @@ internal class InstallSessionCoordinator(
                 episodeSessionId = -1
                 liveSessionId = -1
                 journal.remove(statusSessionId)
-                onOutcome?.invoke(InstallOutcome.Success)
+                onOutcome?.invoke(InstallOutcome.Success())
             }
             else -> failSession(statusSessionId, installFailureCode(status, message))
         }
@@ -320,22 +323,33 @@ class AndroidInstallAdapter(context: Context) : InstallAdapter {
             val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
             val sessionId = intent.getIntExtra(EXTRA_SESSION_ID, 0)
             val confirm = intent.confirmIntentExtra()
-            val sender = confirm?.let {
+            // B3: never launch a component a spoofed broadcast supplied. On API 26-32
+            // the receiver was exported, so EXTRA_INTENT is treated as untrusted input.
+            val trustedPackage = trustedConfirmTarget(confirm?.component?.packageName) { pkg ->
+                appContext.packageManager.checkPermission(Manifest.permission.INSTALL_PACKAGES, pkg) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+            if (confirm != null && trustedPackage == null) return // attacker-shaped: drop the status
+            val sender = if (confirm != null) {
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
-                PendingIntent.getActivity(appContext, sessionId, it, flags).intentSender
+                PendingIntent.getActivity(appContext, sessionId, confirm, flags).intentSender
+            } else {
+                null
             }
             main.post { coordinator.onStatus(status, message, sender, sessionId) }
         }
     }
 
     init {
-        val filter = IntentFilter(ACTION_INSTALL_STATUS)
-        if (Build.VERSION.SDK_INT >= 33) {
-            appContext.registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            appContext.registerReceiver(statusReceiver, filter)
-        }
+        // B3: NOT_EXPORTED on EVERY API level (ContextCompat backports the flag),
+        // so no other app can inject INSTALL_STATUS even with a guessed session id.
+        ContextCompat.registerReceiver(
+            appContext,
+            statusReceiver,
+            IntentFilter(ACTION_INSTALL_STATUS),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         worker.execute { coordinator.reconcile() }
     }
 

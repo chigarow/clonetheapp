@@ -10,15 +10,17 @@ import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
 import com.clonetheapp.core.keys.CloneKeyStore
 import java.io.File
 
+/** B6/B8: a canceled SAF pick is not a failure; the caller re-enables silently. */
+internal const val CANCELED_PICK_DETAIL = "pick canceled"
+
 /**
  * Clone-key backup seam wiring the T6 key store export/import; implemented in
- * Task 12. The UI entry point (Sources overflow "Key backup") is reachable in
- * Task 11. ponytail: passphrase rides as String (EditText-backed); switch to
- * CharArray when the real crypto lands in T12 if it requires it.
+ * Task 12. B8: the passphrase rides as CharArray and is zeroed by the manager
+ * after the crypto call, so it never lingers as an interned String.
  */
 interface KeyBackupManager {
-    fun export(passphrase: String, onResult: (Result<Unit>) -> Unit)
-    fun import(passphrase: String, onResult: (Result<Unit>) -> Unit)
+    fun export(passphrase: CharArray, onResult: (Result<Unit>) -> Unit)
+    fun import(passphrase: CharArray, onResult: (Result<Unit>) -> Unit)
 }
 
 /**
@@ -27,25 +29,34 @@ interface KeyBackupManager {
  * SAF file pick (T11 ledger minor): it launches ACTION_OPEN_DOCUMENT and the
  * picked document is imported in [onPicked] from MainActivity.onActivityResult.
  * Crypto runs off the main thread; results are marshaled back to it.
+ *
+ * B4: the picked document is staged with a hard [MAX_KEY_BACKUP_BYTES] cap
+ * (INPUT_UNREADABLE on breach) and the partial file is always deleted.
+ * B6/B8: a canceled pick clears the passphrase slot and still invokes the
+ * callback (typed cancel), so the dialog re-enables its control.
  */
 class AndroidKeyBackupManager(private val activity: Activity) : KeyBackupManager {
     private val keysDir = File(activity.filesDir, "keys")
     private val backupFile = File(activity.getExternalFilesDir(null) ?: activity.filesDir, BACKUP_FILE)
     private val main = Handler(Looper.getMainLooper())
-    private var pendingPassphrase: String? = null
+    private var pendingPassphrase: CharArray? = null
     private var pendingImport: ((Result<Unit>) -> Unit)? = null
 
-    override fun export(passphrase: String, onResult: (Result<Unit>) -> Unit) {
+    override fun export(passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
         Thread {
-            val result = runCatching {
-                val handle = CloneKeyStore.loadOrCreate(keysDir)
-                CloneKeyStore.exportEncrypted(handle, passphrase.toCharArray(), backupFile)
+            val result = try {
+                runCatching {
+                    val handle = CloneKeyStore.loadOrCreate(keysDir)
+                    CloneKeyStore.exportEncrypted(handle, passphrase, backupFile)
+                }
+            } finally {
+                passphrase.fill('\u0000') // B8: zero after the crypto call
             }
             main.post { onResult(result) }
         }.start()
     }
 
-    override fun import(passphrase: String, onResult: (Result<Unit>) -> Unit) {
+    override fun import(passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
         pendingPassphrase = passphrase
         pendingImport = onResult
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -60,23 +71,38 @@ class AndroidKeyBackupManager(private val activity: Activity) : KeyBackupManager
         val callback = pendingImport
         val passphrase = pendingPassphrase
         pendingImport = null
-        pendingPassphrase = null
-        if (uri == null || callback == null) return // canceled pick: drop silently
+        pendingPassphrase = null // B8: the slot never outlives the pick, canceled or not
+        if (uri == null) {
+            passphrase?.fill('\u0000')
+            // B6: the exit path must re-enable the control; typed as the pinned code.
+            main.post {
+                callback?.invoke(Result.failure(CloneException(INPUT_UNREADABLE, BACKUP_FILE, CANCELED_PICK_DETAIL)))
+            }
+            return
+        }
+        if (callback == null) {
+            passphrase?.fill('\u0000')
+            return
+        }
         Thread {
-            val result = runCatching {
-                val file = File.createTempFile("key-backup", ".bin", activity.cacheDir)
-                try {
-                    activity.contentResolver.openInputStream(uri)!!.use { input ->
-                        file.outputStream().use { input.copyTo(it, COPY_BUFFER_BYTES) }
+            val result = try {
+                runCatching {
+                    val file = File.createTempFile("key-backup", ".bin", activity.cacheDir)
+                    try {
+                        val input = activity.contentResolver.openInputStream(uri)
+                            ?: throw CloneException(INPUT_UNREADABLE, BACKUP_FILE, "SAF stream unavailable")
+                        stageBounded(input, file, MAX_KEY_BACKUP_BYTES, BACKUP_FILE, INPUT_UNREADABLE)
+                        CloneKeyStore.importEncrypted(file, passphrase ?: CharArray(0), keysDir)
+                    } finally {
+                        file.delete()
                     }
-                    CloneKeyStore.importEncrypted(file, passphrase.orEmpty().toCharArray(), keysDir)
-                } finally {
-                    file.delete()
+                    Unit
+                }.recoverCatching { e ->
+                    throw e as? CloneException
+                        ?: CloneException(INPUT_UNREADABLE, BACKUP_FILE, "cannot import key backup: ${e.message}")
                 }
-                Unit
-            }.recoverCatching { e ->
-                throw e as? CloneException
-                    ?: CloneException(INPUT_UNREADABLE, BACKUP_FILE, "cannot import key backup: ${e.message}")
+            } finally {
+                passphrase?.fill('\u0000')
             }
             main.post { callback(result) }
         }.start()
@@ -85,6 +111,5 @@ class AndroidKeyBackupManager(private val activity: Activity) : KeyBackupManager
     companion object {
         const val REQUEST_PICK_BACKUP = 4002
         private const val BACKUP_FILE = "clone-key-backup.bin"
-        private const val COPY_BUFFER_BYTES = 64 * 1024
     }
 }

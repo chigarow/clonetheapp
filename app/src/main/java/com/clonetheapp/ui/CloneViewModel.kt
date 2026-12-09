@@ -4,6 +4,7 @@ import com.clonetheapp.adapters.AppEntry
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstallIntent
 import com.clonetheapp.adapters.InstallOutcome
+import com.clonetheapp.adapters.InstallReconciler
 import com.clonetheapp.adapters.InstalledAppsAdapter
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.SafAdapter
@@ -29,11 +30,11 @@ import kotlinx.coroutines.launch
  */
 class CloneViewModel(
     private val machine: CloneStateMachine = CloneStateMachine(),
-    private val saf: SafAdapter,
-    private val installedApps: InstalledAppsAdapter,
-    private val installAdapter: InstallAdapter,
-    private val output: OutputStore,
-    private val runPipeline: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact,
+    private var saf: SafAdapter,
+    private var installedApps: InstalledAppsAdapter,
+    private var installAdapter: InstallAdapter,
+    private var output: OutputStore,
+    private var runPipeline: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact,
     val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main.immediate),
 ) {
@@ -61,6 +62,33 @@ class CloneViewModel(
     val canKeep: Boolean get() = machine.canKeep
     val canExport: Boolean get() = machine.canExport
     val artifact: CloneArtifact? get() = (state as? CloneState.Done)?.artifact
+
+    /** B6: an export pick is open; the shell disables the control until the callback. */
+    var exportInFlight: Boolean = false
+        private set
+
+    private val reconciler = InstallReconciler { pkg -> pkg in installedPackages() }
+
+    /**
+     * B1: rebinds the Activity-bound seams after a configuration change. The
+     * retained VM keeps its machine state, scope and generation counters, so the
+     * live run and any pending install outcome still land. The installed-apps and
+     * install adapters are application-scoped (a live install session must stay
+     * cancelable through the adapter that owns it), so only SAF, storage and the
+     * pipeline closure move to the new Activity.
+     */
+    internal fun rebind(
+        saf: SafAdapter,
+        output: OutputStore,
+        runPipeline: suspend (CloneSpec, onProgress: (String, Int) -> Unit) -> CloneArtifact,
+    ) {
+        this.saf = saf
+        this.output = output
+        this.runPipeline = runPipeline
+        // The old Activity's SAF result can no longer reach this VM: never stay disabled.
+        exportInFlight = false
+        output.setOnTreeRevoked { e -> scope.launch { onOutputRevoked?.invoke(e) } }
+    }
 
     fun listInstalled(): List<AppEntry> = installedApps.listInstalled()
 
@@ -164,10 +192,11 @@ class CloneViewModel(
         val intent = if (spec.clonePackage in installedPackages()) InstallIntent.Update else InstallIntent.FreshInstall
         installAdapter.install(members, spec.clonePackage, intent) { outcome ->
             if (installGeneration != gen) return@install // stale install outcome
-            when (outcome) {
-                is InstallOutcome.PendingUserAction -> dispatch(CloneEvent.InstallUserActionReady(outcome.intentSender))
-                is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(outcome.code))
-                InstallOutcome.Success -> dispatch(CloneEvent.InstallCompleted())
+            // B9: the status and PackageManager can disagree; reconcile before rendering.
+            when (val reconciled = reconciler.reconcile(spec.clonePackage, intent, outcome)) {
+                is InstallOutcome.PendingUserAction -> dispatch(CloneEvent.InstallUserActionReady(reconciled.intentSender))
+                is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(reconciled.code))
+                is InstallOutcome.Success -> dispatch(CloneEvent.InstallCompleted(reconciled = reconciled.reconciled))
             }
         }
     }
@@ -194,7 +223,11 @@ class CloneViewModel(
 
     fun export() {
         val toExport = artifact ?: return
+        if (exportInFlight) return // B6: a superseding request would overwrite the pending slot
+        exportInFlight = true
+        onUpdate?.invoke() // shell disables the control before the picker opens
         output.export(toExport) { result ->
+            exportInFlight = false
             result.fold(
                 onSuccess = { onUpdate?.invoke() },
                 onFailure = { e ->

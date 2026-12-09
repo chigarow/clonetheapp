@@ -18,6 +18,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,7 +44,7 @@ class CloneViewModelTest {
     }
 
     private class FakeInstall : InstallAdapter {
-        var outcome: InstallOutcome = InstallOutcome.Success
+        var outcome: InstallOutcome = InstallOutcome.Success()
         var holdOutcome = false
         private var held: ((InstallOutcome) -> Unit)? = null
 
@@ -79,12 +80,14 @@ class CloneViewModelTest {
 
     private fun vm(
         install: InstallAdapter = FakeInstall(),
+        output: OutputStore = fakeOutput,
+        installed: InstalledAppsAdapter = FakeInstalled(),
         runPipeline: suspend (CloneSpec, (String, Int) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
         saf = FakeSaf(),
-        installedApps = FakeInstalled(),
+        installedApps = installed,
         installAdapter = install,
-        output = fakeOutput,
+        output = output,
         runPipeline = runPipeline,
         ioDispatcher = Dispatchers.Unconfined,
         scope = CoroutineScope(Dispatchers.Unconfined),
@@ -174,7 +177,7 @@ class CloneViewModelTest {
         val capturing = object : InstallAdapter {
             override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
                 seenIntent = intent
-                onResult(InstallOutcome.Success)
+                onResult(InstallOutcome.Success())
             }
         }
         val installed = object : InstalledAppsAdapter {
@@ -200,7 +203,7 @@ class CloneViewModelTest {
         val capturing = object : InstallAdapter {
             override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
                 seenIntent = intent
-                onResult(InstallOutcome.Success)
+                onResult(InstallOutcome.Success())
             }
         }
         val installed = object : InstalledAppsAdapter {
@@ -646,6 +649,67 @@ class CloneViewModelTest {
         assertEquals("delivery must run exactly once", 1, saf.delivered)
         assertEquals("delivery must be dispatched through ioDispatcher", 1, dispatcher.launched.size)
         assertEquals(CloneState.SourceReady(summary, "com.foo2", "Photos 2"), vm.state)
+    }
+
+    // --- B6 (bug hunt): export requests are single-flight; the control re-enables on exit ---
+
+    @Test fun `export request is single flight and clears on the callback`() {
+        val held = mutableListOf<(Result<Unit>) -> Unit>()
+        val store = object : OutputStore {
+            override fun keep(artifact: CloneArtifact): List<File> = listOf(artifact.outermost())
+            override fun export(artifact: CloneArtifact, onResult: (Result<Unit>) -> Unit) {
+                held += onResult
+            }
+        }
+        val vm = vm(output = store)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.export()
+        assertTrue("the export control must report in-flight", vm.exportInFlight)
+        vm.export() // double tap while the picker is open
+        assertEquals("a superseding request must not overwrite the pending slot", 1, held.size)
+        held.single()(Result.success(Unit))
+        assertFalse("the callback must clear the in-flight state", vm.exportInFlight)
+    }
+
+    // --- B9 (bug hunt): install outcomes are reconciled against PackageManager ---
+
+    private class MutableInstalled(var packages: MutableSet<String>) : InstalledAppsAdapter {
+        override fun listInstalled() = packages.map { AppEntry(it, it, isSplit = false, versionName = "1.0") }
+    }
+
+    @Test fun `failed status with the package present reconciles to a done success`() {
+        val installed = MutableInstalled(mutableSetOf("com.foo"))
+        val installing = object : InstallAdapter {
+            override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                installed.packages += clonePackage // the platform DID install it
+                onResult(InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED))
+            }
+        }
+        val vm = vm(install = installing, installed = installed)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val cloned = CloneArtifact.SingleApk(File("/fake/clones/com.foo2.apk"))
+        vm.install()
+        assertEquals(
+            "a present package reconciles a false failure into a recorded success",
+            CloneState.Done(cloned, null, installReconciled = true),
+            vm.state,
+        )
+    }
+
+    @Test fun `success status with the package absent is a typed failure`() {
+        val vm = vm(install = FakeInstall().apply { outcome = InstallOutcome.Success() })
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val cloned = CloneArtifact.SingleApk(File("/fake/clones/com.foo2.apk"))
+        vm.install()
+        assertEquals(
+            "a success status cannot be trusted when the package is absent; the pinned " +
+                "install-failure rendering keeps the artifact with the typed blockers",
+            CloneState.Done(cloned, ErrorCode.INSTALL_SESSION_FAILED),
+            vm.state,
+        )
     }
 
     private fun CloneArtifact.outermost(): File = when (this) {
