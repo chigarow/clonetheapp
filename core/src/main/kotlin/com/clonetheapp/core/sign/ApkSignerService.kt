@@ -15,10 +15,12 @@ data class VerifiedInfo(val schemes: Set<Int>, val signerCertSha256: String)
 /**
  * Signs rebuilt APKs (v2+v3, optional v1) with preserved T5 alignment, and verifies
  * outputs, reporting which schemes carried a valid signature. Verification failure of
- * any kind is SIGNATURE_VERIFICATION_FAILED.
+ * any kind is SIGNATURE_VERIFICATION_FAILED. Failures attribute to the caller's source
+ * [member] when given, else to the working file's name.
  */
 class ApkSignerService {
-    fun sign(input: File, output: File, key: CloneKeyHandle, includeV1: Boolean) {
+    /** Signs [input] into [output]; [member] names the source member in a failure. */
+    fun sign(input: File, output: File, key: CloneKeyHandle, includeV1: Boolean, member: String? = null) {
         val signer = ApkSigner.SignerConfig.Builder(
             "CLONE", key.privateKey, listOf(key.certificate),
         ).build()
@@ -38,11 +40,12 @@ class ApkSignerService {
         } catch (e: CloneException) {
             throw e
         } catch (e: Exception) {
-            throw CloneException(INVALID_APK, input.name, "cannot sign APK: ${e.message}")
+            throw CloneException(INVALID_APK, member ?: input.name, "cannot sign APK: ${e.message}")
         }
     }
 
-    fun verify(file: File): VerifiedInfo {
+    /** Verifies [file]; [member] names the source member in a failure. */
+    fun verify(file: File, member: String? = null): VerifiedInfo {
         val result = try {
             // v1 is only checked by the verifier below API 24, so derive the checked
             // floor from whether the APK actually carries a JAR signature.
@@ -55,15 +58,15 @@ class ApkSignerService {
         } catch (e: CloneException) {
             throw e
         } catch (e: Exception) {
-            throw CloneException(SIGNATURE_VERIFICATION_FAILED, file.name, "verification could not run: ${e.message}")
+            throw CloneException(SIGNATURE_VERIFICATION_FAILED, member ?: file.name, "verification could not run: ${e.message}")
         }
         if (!result.isVerified)
             throw CloneException(
-                SIGNATURE_VERIFICATION_FAILED, file.name,
+                SIGNATURE_VERIFICATION_FAILED, member ?: file.name,
                 result.errors.joinToString("; ") { issue -> issue.toString() },
             )
         val cert = result.signerCertificates.firstOrNull()
-            ?: throw CloneException(SIGNATURE_VERIFICATION_FAILED, file.name, "no signer certificate found")
+            ?: throw CloneException(SIGNATURE_VERIFICATION_FAILED, member ?: file.name, "no signer certificate found")
         val schemes = buildSet {
             if (result.isVerifiedUsingV1Scheme) add(1)
             if (result.isVerifiedUsingV2Scheme) add(2)

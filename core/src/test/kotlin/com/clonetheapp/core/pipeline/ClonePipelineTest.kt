@@ -10,13 +10,17 @@ import com.clonetheapp.core.container.ApkSource
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.container.ContainerReader
 import com.clonetheapp.core.container.DeviceProfile
+import com.clonetheapp.core.container.MANIFEST_LIMIT
 import com.clonetheapp.core.container.MiniJson
 import com.clonetheapp.core.container.apkmBytes
 import com.clonetheapp.core.container.expectClone
 import com.clonetheapp.core.container.signFixture
 import com.clonetheapp.core.container.signedGolden
+import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
+import com.clonetheapp.core.keys.CloneKeyHandle
 import com.clonetheapp.core.keys.CloneKeyStore
+import com.clonetheapp.core.keys.MiniCert
 import com.clonetheapp.core.output.ApksWriter
 import com.clonetheapp.core.records
 import com.clonetheapp.core.sign.ApkSignerService
@@ -541,6 +545,44 @@ class ClonePipelineTest {
         crafted.writeBytes(bytes)
         val failure = assertValidation { pipeline().requireSignedAlignment(crafted, "base.apk") }
         assertTrue(failure.member == "base.apk")
+    }
+
+    // ---------------------------------------------------------------- Fix round 5
+
+    @Test
+    fun `signing failure names the source member, not the scratch file`() {
+        // A handle whose certificate does not match its private key fails signing at
+        // step 8: a real per-member failure inside the pipeline (apksig rejects the pair).
+        val pair = MiniCert.generate()
+        val other = MiniCert.generate()
+        val mismatched = CloneKeyHandle(
+            pair.privateKey,
+            other.certificate,
+            CloneKeyHandle.keyId(other.certificate),
+        )
+        val source = goldenSource()
+        val failure = try {
+            ClonePipeline(keyStore = { mismatched }).run(
+                ApkSource.FileSource(source), goldenSpec,
+                temp.newFolder("work-member"), temp.newFolder("out-member"), device,
+            )
+            null
+        } catch (e: CloneException) {
+            e
+        }
+        assertNotNull("signing must fail for a mismatched key", failure)
+        assertEquals(ErrorCode.INVALID_APK, failure!!.code)
+        assertEquals(source.name, failure.member)
+    }
+
+    @Test
+    fun `step 2 manifest re-read is bounded by MANIFEST_LIMIT`() {
+        val oversized = File(temp.root, "oversized-manifest.apk")
+        buildApk(oversized, listOf(deflated("AndroidManifest.xml", ByteArray(MANIFEST_LIMIT + 1))))
+        val failure = expectClone(ErrorCode.MALFORMED_AXML, member = oversized.name) {
+            pipeline().readManifest(oversized, oversized.name)
+        }
+        assertTrue(failure.detail?.contains("exceeds") == true)
     }
 
     @Test

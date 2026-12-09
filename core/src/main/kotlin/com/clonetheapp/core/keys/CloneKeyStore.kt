@@ -1,5 +1,6 @@
 package com.clonetheapp.core.keys
 
+import com.clonetheapp.core.container.readBounded
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
 import java.io.ByteArrayInputStream
@@ -30,6 +31,9 @@ object CloneKeyStore {
     const val SALT_BYTES = 16
     const val NONCE_BYTES = 12
     const val PBKDF2_ITERATIONS = 210_000
+
+    /** Envelope header plus a PKCS12 identity is kilobytes; a few MiB is ample headroom. */
+    const val MAX_BACKUP_BYTES = 8 * 1024 * 1024
 
     private const val GCM_TAG_BITS = 128
     private const val KEY_BITS = 256
@@ -75,7 +79,11 @@ object CloneKeyStore {
 
     fun importEncrypted(file: File, passphrase: CharArray, dir: File): CloneKeyHandle {
         try {
-            val bytes = file.readBytes()
+            // Bounded before anything is parsed: an oversized pick is typed, never an OOM.
+            if (file.length() > MAX_BACKUP_BYTES)
+                throw CloneException(INPUT_UNREADABLE, file.name, "backup exceeds maximum size")
+            // The bounded read also closes growth between the length check and the read.
+            val bytes = file.inputStream().use { readBounded(it, MAX_BACKUP_BYTES, file.name, INPUT_UNREADABLE) }
             if (bytes.size <= HEADER_BYTES)
                 throw IllegalArgumentException("backup is shorter than the format header")
             val header = bytes.copyOfRange(0, HEADER_BYTES)

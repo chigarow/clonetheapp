@@ -7,10 +7,13 @@ import com.clonetheapp.core.container.ApkSource
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.container.ContainerReader
 import com.clonetheapp.core.container.DeviceProfile
+import com.clonetheapp.core.container.MANIFEST_LIMIT
 import com.clonetheapp.core.container.MemberFacts
+import com.clonetheapp.core.container.readBounded
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
 import com.clonetheapp.core.error.ErrorCode.INVALID_APK
+import com.clonetheapp.core.error.ErrorCode.MALFORMED_AXML
 import com.clonetheapp.core.error.ErrorCode.REBUILD_VALIDATION_FAILED
 import com.clonetheapp.core.keys.CloneKeyHandle
 import com.clonetheapp.core.output.ApksMember
@@ -87,13 +90,17 @@ class ClonePipeline(
             val key = keyStore()
             // 7. v1 is a set-wide decision from the member SDK facts (T6 policy).
             val includeV1 = set.facts.any { signer.requiresV1(it.minSdk) }
-            // 8. Sign every member, verify, and re-read alignment post-signing.
+            // 8. Sign every member, verify, and re-read alignment post-signing. Failures
+            // name the source member, never the scratch rebuilt-N/signed-N files.
             val signed = rebuilt.mapIndexed { index, file ->
-                File(scratch, "signed-$index.apk").also { signer.sign(file, it, key, includeV1) }
+                File(scratch, "signed-$index.apk").also {
+                    signer.sign(file, it, key, includeV1, set.facts[index].fileName)
+                }
             }
             signed.forEachIndexed { index, file ->
-                signer.verify(file)
-                requireSignedAlignment(file, set.facts[index].fileName)
+                val member = set.facts[index].fileName
+                signer.verify(file, member)
+                requireSignedAlignment(file, member)
             }
             // 9-10. Assemble: one member is a bare APK; a set goes through the writer
             // and only ApksArchive.members are installable.
@@ -111,11 +118,15 @@ class ClonePipeline(
         }
     }
 
-    private fun readManifest(file: File, member: String): ByteArray = try {
+    /**
+     * Step-2 manifest re-read, bounded like the inspection read so a source that grew
+     * between step 1 and step 2 cannot balloon past [MANIFEST_LIMIT].
+     */
+    internal fun readManifest(file: File, member: String): ByteArray = try {
         ZipFile(file).use { zip ->
             val entry = zip.getEntry(MANIFEST_ENTRY)
                 ?: throw CloneException(INVALID_APK, member, "AndroidManifest.xml missing")
-            zip.getInputStream(entry).use { it.readBytes() }
+            zip.getInputStream(entry).use { readBounded(it, MANIFEST_LIMIT, member, MALFORMED_AXML) }
         }
     } catch (e: CloneException) {
         throw e

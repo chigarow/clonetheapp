@@ -10,6 +10,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.RandomAccessFile
 import java.security.interfaces.RSAPublicKey
 
 class BackupFormatTest {
@@ -66,11 +67,28 @@ class BackupFormatTest {
     }
 
     @Test
+    fun oversizedBackupIsRejectedTypedBeforeReading() {
+        val backup = File(temp.root, "oversized.clonekey")
+        // Sparse multi-MiB file: ample for any real PKCS12 identity plus envelope.
+        RandomAccessFile(backup, "rw").use { it.setLength(32L * 1024 * 1024) }
+        val e = try {
+            CloneKeyStore.importEncrypted(backup, "pass".toCharArray(), temp.newFolder("other"))
+            throw AssertionError("expected CloneException for an oversized backup")
+        } catch (e: CloneException) {
+            e
+        }
+        assertEquals(INPUT_UNREADABLE, e.code)
+        assertEquals(backup.name, e.member)
+        assertTrue("must fail on size, not on parsing", e.detail?.contains("maximum size") == true)
+    }
+
+    @Test
     fun formatConstantsArePinned() {
         assertEquals(1, CloneKeyStore.FORMAT_VERSION)
         assertEquals(16, CloneKeyStore.SALT_BYTES)
         assertEquals(12, CloneKeyStore.NONCE_BYTES)
         assertEquals(210_000, CloneKeyStore.PBKDF2_ITERATIONS)
+        assertEquals(8 * 1024 * 1024, CloneKeyStore.MAX_BACKUP_BYTES)
         val dir = temp.newFolder("identity")
         val backup = File(temp.root, "backup.clonekey")
         CloneKeyStore.exportEncrypted(CloneKeyStore.loadOrCreate(dir), "pass".toCharArray(), backup)

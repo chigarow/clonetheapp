@@ -18,11 +18,11 @@ import java.util.zip.ZipInputStream
  * round 2, F1/F2). The layout dispatch is SHARED with [ContainerReader]
  * ([planLayout]), so the miner identifies exactly the layouts the reader
  * accepts — bundletool splits/, directory-prefixed flat sets, root-manifest
- * precedence included. The nested member scan is bounded by the shared limiter
- * (per-entry cap aborts mid-inflate; F2a). Every failure is typed: reader
- * refusal codes (encrypted, schema, layout, toc) propagate as-is; anything
- * else wraps as [INPUT_UNREADABLE]. Callers must NOT fall back to the file
- * name, which stays a label-only fallback.
+ * precedence included. The nested member scan runs under ONE shared limiter
+ * (per-entry and aggregate caps abort mid-inflate; F2a/A1). Every failure is
+ * typed: reader refusal codes (encrypted, schema, layout, toc) propagate as-is;
+ * anything else wraps as [INPUT_UNREADABLE]. Callers must NOT fall back to the
+ * file name, which stays a label-only fallback.
  */
 fun containerManifestPackage(
     file: File,
@@ -69,20 +69,22 @@ fun containerManifestPackage(
 
 /**
  * Scans the named member for its manifest WITHOUT extracting: streams the
- * member, skipping every preceding inner entry with the READER's per-entry cap
- * (council A1, round 3): a fresh limiter per skipped entry, so any archive the
- * reader accepts passes pick mining, while a huge single entry fails typed
- * mid-inflate. The manifest bytes themselves stay bounded by MANIFEST_LIMIT.
+ * member, skipping every preceding inner entry under ONE shared scan limiter,
+ * so the reader's per-entry cap AND aggregate entry/byte caps apply to the
+ * whole walk (council A1, round 5). A huge entry or a crowd of cap-under
+ * entries fails typed instead of draining unbounded. The manifest bytes
+ * themselves stay bounded by MANIFEST_LIMIT.
  */
 private fun memberManifestPackage(zip: ZipFile, entry: java.util.zip.ZipEntry, member: String, limits: RebuildLimits): String {
     zip.getInputStream(entry).use { outer ->
         ZipInputStream(outer).use { inner ->
+            val limiter = StreamLimiter(limits)
             var current = inner.nextEntry
             while (current != null) {
                 if (current.name == "AndroidManifest.xml") {
                     return manifestPackage(inner, member)
                 }
-                drainBounded(inner, limits.maxEntryBytes, member)
+                drainBounded(inner, limiter, member)
                 current = inner.nextEntry
             }
             throw CloneException(ErrorCode.INVALID_APK, member = member, detail = "no AndroidManifest.xml")
@@ -90,9 +92,8 @@ private fun memberManifestPackage(zip: ZipFile, entry: java.util.zip.ZipEntry, m
     }
 }
 
-/** Reads [input] to its end against a per-entry [capBytes], failing typed mid-inflate (A1/A2). */
-private fun drainBounded(input: InputStream, capBytes: Long, member: String) {
-    val limiter = StreamLimiter(RebuildLimits(maxEntryBytes = capBytes))
+/** Drains [input] through the scan's shared [limiter], failing typed mid-inflate (A1/A2). */
+private fun drainBounded(input: InputStream, limiter: StreamLimiter, member: String) {
     limiter.beginEntry(member)
     val buffer = ByteArray(64 * 1024)
     while (true) {

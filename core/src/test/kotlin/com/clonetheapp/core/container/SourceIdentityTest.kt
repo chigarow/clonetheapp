@@ -143,7 +143,7 @@ class SourceIdentityTest {
         }
     }
 
-    // --- Fix round 3, A1: drained inner entries are capped PER ENTRY (reader parity) ---
+    // --- Fix round 3/5, A1: skipped entries drain under ONE shared scan limiter ---
 
     @Test
     fun `reader-valid archive with cap-under intermediate entries passes pick mining`() {
@@ -163,15 +163,45 @@ class SourceIdentityTest {
             File(temp.root, "gen-config.apk"),
             listOf("AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg", split = "config.en")),
         )
-        // Two 300 KiB entries: each under the 512 KiB per-entry cap, the member
-        // aggregate over it. Per-entry accounting (the reader's shape) accepts;
-        // the old whole-member aggregate rejected a cap-under pair.
+        // Two 300 KiB entries: each under the 512 KiB per-entry cap while their
+        // 600 KiB sum stays under the 1 MiB aggregate cap. One shared limiter
+        // enforces BOTH bounds; this fixture stays on the passing side of each.
         val file = zip("Photos.apks", listOf("base.apk" to base.readBytes(), "config.en.apk" to config.readBytes()))
         // Prove reader-valid on the same bytes before parity matters.
         val set = ContainerReader().open(ApkSource.FileSource(file), temp.newFolder(), device)
         assertEquals(ContainerKind.FLAT_APKS, set.kind)
         assertTrue(set.facts.all { it.packageName == "com.real.pkg" })
-        assertEquals("com.real.pkg", pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024)))
+        assertEquals(
+            "com.real.pkg",
+            pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024, maxTotalBytes = 1L shl 20)),
+        )
+        // Counter-assertion: the same cap-under entries exceed a tighter aggregate
+        // cap, so the shared limiter rejects the walk.
+        expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED) {
+            pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024, maxTotalBytes = 500L * 1024))
+        }
+    }
+
+    @Test
+    fun `skipped inner entries over the aggregate cap fail typed before the manifest`() {
+        val junk = ByteArray(300 * 1024)
+        val base = zip(
+            "gen-base.apk",
+            listOf(
+                "assets/junk1.bin" to junk,
+                "assets/junk2.bin" to junk,
+                "assets/junk3.bin" to junk,
+                "assets/junk4.bin" to junk,
+                "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
+            ),
+        )
+        val config = zip("gen-config.apk", listOf("AndroidManifest.xml" to manifestBytes(split = "config.en")))
+        val file = zip("Photos.apks", listOf("base.apk" to base.readBytes(), "config.en.apk" to config.readBytes()))
+        // Four 300 KiB entries: each under the 512 KiB per-entry cap, together over
+        // the 1 MiB aggregate. A fresh limiter per entry would let all four through.
+        expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED, "base.apk") {
+            pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024, maxTotalBytes = 1L shl 20))
+        }
     }
 
     // --- Fix round 3, A2 (honed in round 4): the single-APK probe drain is capped ---
@@ -222,5 +252,26 @@ class SourceIdentityTest {
         )
         val file = zip("Photos.apks", listOf("base.apk" to wrapper.readBytes()))
         assertEquals("com.real.pkg", pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024)))
+    }
+
+    @Test
+    fun `single apk probe applies the aggregate cap across skipped entries`() {
+        val junk = ByteArray(300 * 1024)
+        val wrapper = zip(
+            "gen-base.apk",
+            listOf(
+                "assets/junk1.bin" to junk,
+                "assets/junk2.bin" to junk,
+                "assets/junk3.bin" to junk,
+                "assets/junk4.bin" to junk,
+                "AndroidManifest.xml" to manifestBytes(packageName = "com.real.pkg"),
+            ),
+        )
+        // One top-level apk and no root manifest: the probe drains these entries
+        // before the miner ever sees the member. Shared limiter, aggregate over.
+        val file = zip("Photos.apks", listOf("base.apk" to wrapper.readBytes()))
+        expectClone(ErrorCode.ARCHIVE_LIMIT_EXCEEDED, "base.apk") {
+            pkg(file, RebuildLimits(maxEntryBytes = 512L * 1024, maxTotalBytes = 1L shl 20))
+        }
     }
 }

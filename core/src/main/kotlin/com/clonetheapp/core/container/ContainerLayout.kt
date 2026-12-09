@@ -263,7 +263,8 @@ internal fun xapkMemberNames(json: ByteArray): List<String> {
  * One top-level apk with no root manifest: a wrapper zip around a single apk.
  * The inner manifest decides the kind - a declared split means flat layout,
  * a plain base means the wrapper itself was the apk's container. Skipped inner
- * entries drain under the reader's per-entry cap (council A2, round 3).
+ * entries drain through ONE shared limiter, so per-entry and aggregate caps
+ * match the reader's rebuild path (council A2/A1).
  */
 internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits = RebuildLimits()): ContainerKind = try {
     ZipFile(file).use { zip ->
@@ -271,13 +272,14 @@ internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits 
             ?: throw CloneException(ErrorCode.CORRUPT_ARCHIVE, member = name, detail = "entry missing")
         zip.getInputStream(entry).use { outer ->
             java.util.zip.ZipInputStream(outer).use { inner ->
+                val limiter = StreamLimiter(limits)
                 var current = inner.nextEntry
                 while (current != null) {
                     if (current.name == "AndroidManifest.xml") {
                         val doc = AxmlDocument.parse(readBounded(inner, MANIFEST_LIMIT, name))
                         return if (splitDeclared(doc)) ContainerKind.FLAT_APKS else ContainerKind.PLAIN_APK
                     }
-                    probeDrainBounded(inner, limits.maxEntryBytes, name)
+                    probeDrainBounded(inner, limiter, name)
                     current = inner.nextEntry
                 }
                 throw CloneException(INVALID_APK, member = name, detail = "no AndroidManifest.xml")
@@ -290,9 +292,8 @@ internal fun probeSingleApkKind(file: File, name: String, limits: RebuildLimits 
     throw CloneException(INVALID_APK, member = name, detail = e.message)
 }
 
-/** Per-entry capped drain for the probe (shares StreamLimiter's typed cap). */
-private fun probeDrainBounded(input: InputStream, capBytes: Long, member: String) {
-    val limiter = StreamLimiter(RebuildLimits(maxEntryBytes = capBytes))
+/** Drains one skipped probe entry through the scan's shared limiter (per-entry and aggregate caps). */
+private fun probeDrainBounded(input: InputStream, limiter: StreamLimiter, member: String) {
     limiter.beginEntry(member)
     val buffer = ByteArray(64 * 1024)
     while (true) {

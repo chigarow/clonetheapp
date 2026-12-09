@@ -1,6 +1,7 @@
 package com.clonetheapp.core.sign
 
 import com.clonetheapp.core.error.CloneException
+import com.clonetheapp.core.error.ErrorCode.INVALID_APK
 import com.clonetheapp.core.error.ErrorCode.SIGNATURE_VERIFICATION_FAILED
 import com.clonetheapp.core.keys.CloneKeyHandle
 import com.clonetheapp.core.keys.MiniCert
@@ -67,10 +68,24 @@ class ApkSignerServiceTest {
         bytes[dataOffset.toInt() + 8] = (bytes[dataOffset.toInt() + 8].toInt() xor 0x01).toByte()
         signed.writeBytes(bytes)
         try {
-            service.verify(signed)
+            service.verify(signed, "base.apk")
             fail("expected SIGNATURE_VERIFICATION_FAILED")
         } catch (e: CloneException) {
             assertEquals(SIGNATURE_VERIFICATION_FAILED, e.code)
+            assertEquals("failure must name the source member", "base.apk", e.member)
+        }
+    }
+
+    @Test
+    fun signFailureNamesTheGivenMember() {
+        val key = MiniCert.generate()
+        val missing = File(temp.root, "rebuilt-0.apk")
+        try {
+            service.sign(missing, File(temp.root, "signed-0.apk"), key, includeV1 = false, member = "base.apk")
+            fail("expected INVALID_APK for a missing input")
+        } catch (e: CloneException) {
+            assertEquals(INVALID_APK, e.code)
+            assertEquals("failure must name the source member", "base.apk", e.member)
         }
     }
 
