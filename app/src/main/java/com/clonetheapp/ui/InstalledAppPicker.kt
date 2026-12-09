@@ -133,6 +133,11 @@ class CappedListView @JvmOverloads constructor(
     var maxHeightPx: Int = Int.MAX_VALUE
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST))
+        val parentLimit = when (MeasureSpec.getMode(heightMeasureSpec)) {
+            MeasureSpec.UNSPECIFIED -> Int.MAX_VALUE
+            else -> MeasureSpec.getSize(heightMeasureSpec)
+        }
+        val heightLimit = minOf(maxHeightPx, parentLimit)
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(heightLimit, MeasureSpec.AT_MOST))
     }
 }
