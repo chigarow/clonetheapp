@@ -78,6 +78,30 @@ class UiResourceContractTest {
         }
     }
 
+    @Test fun `legacy widgets and dialogs use dark contrast roles`() {
+        val theme = values("themes.xml")
+        fun style(name: String) = Regex("""<style name="$name"[^>]*>(.*?)</style>""", RegexOption.DOT_MATCHES_ALL)
+            .find(theme)?.groupValues?.get(1) ?: error("Missing style $name")
+        fun maps(styleName: String, attribute: String, value: String) {
+            assertTrue("$styleName must map $attribute to $value",
+                style(styleName).contains("""<item name="$attribute">$value</item>"""))
+        }
+        for (name in listOf("AppTheme", "AppTheme.FrameworkDialog")) {
+            maps(name, "android:textColorPrimary", "@color/on_surface")
+            maps(name, "android:textColorSecondary", "@color/on_surface_variant")
+            maps(name, "android:textColorHint", "@color/on_surface_variant")
+            maps(name, "android:windowLightNavigationBar", "false")
+            maps(name, "android:navigationBarColor", "@color/background")
+        }
+        maps("AppTheme", "android:borderlessButtonStyle", "@style/AppTextButton")
+        maps("AppTheme", "borderlessButtonStyle", "@style/AppTextButton")
+        maps("AppTheme", "android:alertDialogTheme", "@style/AppTheme.FrameworkDialog")
+        maps("AppTextButton", "android:textColor", "@color/on_surface")
+        maps("AppTheme.FrameworkDialog", "android:colorBackground", "@color/surface_container_high")
+        maps("AppTheme.FrameworkDialog", "android:buttonBarButtonStyle", "@style/AppFrameworkTextButton")
+        maps("AppFrameworkTextButton", "android:textColor", "@color/on_surface")
+    }
+
     @Test fun `pinned screen layouts exist`() {
         for (name in listOf("screen_sources", "screen_form", "screen_result", "dialog_key_backup")) {
             assertTrue("layout $name.xml missing", File(resDir, "layout/$name.xml").isFile)
