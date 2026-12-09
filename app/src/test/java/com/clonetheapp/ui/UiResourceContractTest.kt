@@ -190,6 +190,21 @@ class UiResourceContractTest {
         }
     }
 
+    @Test fun `landscape picker drops the dialog title but keeps the rail cancel`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        fun views(layout: String) = parser.parse(File(resDir, layout)).getElementsByTagName("*").let { elements ->
+            (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        }
+        fun hasTitle(layout: String) = views(layout).any {
+            it.getAttributeNS(android, "text") == "@string/choose_installed"
+        }
+        assertTrue("landscape picker must not render the title in the rail", !hasTitle("layout-land/dialog_app_picker.xml"))
+        assertTrue("landscape rail cancel missing",
+            views("layout-land/dialog_app_picker.xml").any { it.getAttributeNS(android, "id") == "@+id/btn_picker_cancel" })
+    }
+
     @Test fun `pinned screen layouts exist`() {
         for (name in listOf("screen_sources", "screen_form", "screen_result", "dialog_key_backup")) {
             assertTrue("layout $name.xml missing", File(resDir, "layout/$name.xml").isFile)

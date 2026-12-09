@@ -13,12 +13,6 @@
         android:paddingStart="24dp"
         android:paddingEnd="8dp">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/choose_installed"
-            android:textAppearance="?attr/textAppearanceTitleLarge" />
-
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_picker_cancel"
             style="@style/AppTextButton"
