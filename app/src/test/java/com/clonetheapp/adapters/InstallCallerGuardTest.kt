@@ -8,7 +8,9 @@ import org.junit.Test
  * FINAL-2: the 4-arg [InstallAdapter.install] is compat-only: its one production
  * caller is InstallPreflight's delegate hop, which sits behind the caller's
  * episode check. A saved-artifact path (deleted) bypassed that check once.
- * This source scan keeps the claim verifiable: a new caller fails the build.
+ * This source scan is a tripwire, not a static proof: it catches the normal
+ * call shape (receiver-named install/4-arg), not renamed receivers, method
+ * references, or reformatted calls.
  */
 class InstallCallerGuardTest {
 
