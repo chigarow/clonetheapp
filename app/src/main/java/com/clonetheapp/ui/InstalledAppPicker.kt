@@ -19,6 +19,7 @@ import com.clonetheapp.R
 import com.clonetheapp.adapters.AppEntry
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
+import kotlin.math.roundToInt
 
 /**
  * Search-enabled installed-app picker (plan Task 3 Step 4). The dialog owns no
@@ -46,7 +47,10 @@ class InstalledAppPicker(
         ).toInt()
         val builder = MaterialAlertDialogBuilder(context).setView(view)
         if (!landscape) {
-            builder.setTitle(R.string.choose_installed)
+            val insetPx = (10 * context.resources.displayMetrics.density).roundToInt()
+            builder.setBackgroundInsetTop(insetPx)
+                .setBackgroundInsetBottom(insetPx)
+                .setTitle(R.string.choose_installed)
                 .setNegativeButton(R.string.cancel, null)
         }
         val dialog = builder.create()
