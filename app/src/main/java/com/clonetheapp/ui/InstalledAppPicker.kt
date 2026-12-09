@@ -1,6 +1,7 @@
 package com.clonetheapp.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
@@ -32,6 +33,7 @@ class InstalledAppPicker(
     private val model = AppPickerModel(entries)
 
     fun show() {
+        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_app_picker, null)
         val search = view.findViewById<TextInputEditText>(R.id.edt_search)
         val list = view.findViewById<CappedListView>(R.id.list_apps)
@@ -42,11 +44,12 @@ class InstalledAppPicker(
             360 * context.resources.displayMetrics.density,
             context.resources.displayMetrics.heightPixels * 0.42f,
         ).toInt()
-        val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.choose_installed)
-            .setView(view)
-            .setNegativeButton(R.string.cancel, null)
-            .create()
+        val builder = MaterialAlertDialogBuilder(context).setView(view)
+        if (!landscape) {
+            builder.setTitle(R.string.choose_installed)
+                .setNegativeButton(R.string.cancel, null)
+        }
+        val dialog = builder.create()
 
         fun refresh() {
             val visible = model.visible()
@@ -73,6 +76,9 @@ class InstalledAppPicker(
         }
         refresh()
         dialog.show()
+        if (landscape) {
+            view.findViewById<View>(R.id.btn_picker_cancel).setOnClickListener { dialog.dismiss() }
+        }
         dialog.window?.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
