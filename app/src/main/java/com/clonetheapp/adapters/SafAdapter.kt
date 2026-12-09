@@ -10,7 +10,7 @@ import com.clonetheapp.core.container.containerManifestPackage
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode.ARCHIVE_LIMIT_EXCEEDED
 import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
-import com.clonetheapp.core.error.ErrorCode.OUTPUT_WRITE_FAILED
+import com.clonetheapp.core.error.ErrorCode.INSUFFICIENT_STORAGE
 import com.clonetheapp.core.zip.RebuildLimits
 import com.clonetheapp.domain.SourceSummary
 import java.io.File
@@ -98,7 +98,9 @@ internal fun openAndStagePicked(
 ): CloneException? {
     val free = runCatching(freeBytes).getOrNull()
     if (free != null && free < requiredFreeBytes) {
-        return CloneException(OUTPUT_WRITE_FAILED, member = name, detail = "staging needs $requiredFreeBytes bytes, $free free")
+        // R3-11: a shortage BEFORE staging is the storage taxonomy's own code, not a
+        // generic output write failure.
+        return CloneException(INSUFFICIENT_STORAGE, member = name, detail = "staging needs $requiredFreeBytes bytes, $free free")
     }
     return try {
         val input = open() ?: throw CloneException(INPUT_UNREADABLE, member = name, detail = "SAF stream unavailable")
@@ -107,7 +109,13 @@ internal fun openAndStagePicked(
     } catch (e: CloneException) {
         e
     } catch (e: Exception) {
-        CloneException(INPUT_UNREADABLE, member = name, detail = "${e.javaClass.simpleName} staging $name: ${e.message}")
+        // R3-11: a copy that runs the volume dry is INSUFFICIENT_STORAGE; every other
+        // provider/stream surprise stays INPUT_UNREADABLE.
+        if (e is java.io.IOException && storageExhausted(e)) {
+            CloneException(INSUFFICIENT_STORAGE, member = name, detail = "${e.javaClass.simpleName} staging $name: ${e.message}")
+        } else {
+            CloneException(INPUT_UNREADABLE, member = name, detail = "${e.javaClass.simpleName} staging $name: ${e.message}")
+        }
     }
 }
 

@@ -230,7 +230,7 @@ internal fun storageFailure(e: IOException, target: String): CloneException =
         CloneException(OUTPUT_WRITE_FAILED, File(target).name, "${e.javaClass.simpleName} writing $target: ${e.message}")
     }
 
-private fun storageExhausted(e: IOException): Boolean {
+internal fun storageExhausted(e: IOException): Boolean {
     // The reason string alone decides: file paths and outer messages may carry
     // "space"/"quota" without any storage problem (same rules as ApksWriter).
     val reason = ((e as? java.nio.file.FileSystemException)?.reason ?: e.message)?.lowercase(java.util.Locale.US)

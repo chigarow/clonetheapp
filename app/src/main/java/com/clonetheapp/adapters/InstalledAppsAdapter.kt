@@ -146,7 +146,11 @@ class PackageInstalledAppsAdapter(private val context: Context) : InstalledAppsA
         return InstalledAppCapture.capture(pkg, paths, workDir)
     }
 
-    /** A6/A10: any platform surprise is "unknown", never a crash in the outcome path. */
+    /**
+     * A6/A10/R3-5: the reconciler needs a REAL platform answer. A throw is NOT
+     * "absent": the reconciler catches it and keeps the reported outcome. Swallowing
+     * here would turn a reported success into a false INSTALL_SESSION_FAILED.
+     */
     override fun packageFacts(packageName: String): InstalledPackageFacts? =
-        runCatching { installedPackageFacts(context.packageManager, packageName) }.getOrNull()
+        installedPackageFacts(context.packageManager, packageName)
 }

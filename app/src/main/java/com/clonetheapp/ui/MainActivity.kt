@@ -92,9 +92,10 @@ class MainActivity : AppCompatActivity() {
                         ?: binding?.installedPackage?.let { pkg -> realInstalled.captureInstalled(pkg, scratch) }
                         ?: throw CloneException(ErrorCode.INPUT_UNREADABLE, member = "source", detail = "no clone source picked")
                     val artifact = pipeline.run(source, spec, scratch, output.clonesDir(), deviceProfile)
-                    // A1: split members live in the scratch that is about to die; publish
-                    // signed copies into a run-owned durable dir (Released on Done exit).
-                    publishDurableArtifact(artifact, File(output.clonesDir(), APKS_MEMBERS_PREFIX + UUID.randomUUID()))
+                    // A1/R3-10: split members live in the scratch that is about to die;
+                    // publish signed copies into a run-owned durable dir under cacheDir
+                    // (released on Done exit), never the user-visible clones dir.
+                    publishDurableArtifact(artifact, newDurableDir(cacheDir))
                 } finally {
                     scratch.deleteRecursively()
                 }
@@ -118,8 +119,8 @@ class MainActivity : AppCompatActivity() {
             output = output,
             runPipeline = realRun,
             scratchRoot = cacheDir,
-            // A11: orphaned durable member batches from a dead process are never live.
-            durableRoot = output.clonesDir(),
+            // A11/R3-10: orphaned durable member batches (cacheDir) are never live.
+            durableRoot = cacheDir,
         )
         // B1: a recreated Activity adopts the live VM (state + running pipeline +
         // pending install survive) and rebinds the Activity-bound seams to itself.
@@ -291,11 +292,13 @@ class MainActivity : AppCompatActivity() {
     private fun renderResult(state: CloneState) {
         val title = findViewById<TextView>(R.id.txt_result_title)
         val block = findViewById<TextView>(R.id.txt_result_block)
+        val storage = findViewById<TextView>(R.id.txt_result_storage)
         val artifactView = findViewById<TextView>(R.id.txt_result_artifact)
         val installProgress = findViewById<View>(R.id.progress_install)
         val buttons = listOf(R.id.btn_install, R.id.btn_keep, R.id.btn_export).map { findViewById<Button>(it) }
         installProgress.visibility = View.GONE
         block.visibility = View.GONE
+        storage.visibility = View.GONE
         when (state) {
             is CloneState.InstallPending -> {
                 title.setText(R.string.installing)
@@ -321,13 +324,15 @@ class MainActivity : AppCompatActivity() {
                     state.installReconciled,
                     getString(R.string.install_verified),
                 )
-                // A7: a storage failure keeps Done and surfaces its typed code.
-                (state.installBlockedBy ?: vm.storageError)?.let { code ->
-                    // ponytail: getIdentifier over a generated 42-entry string map; a
-                    // static when-map is only worth it if lint ever flags this site.
-                    block.text = getString(resources.getIdentifier("err_${code.name}", "string", packageName))
-                    block.visibility = View.VISIBLE
-                }
+                // A7/R3-6: a storage failure keeps Done and surfaces its typed code; the
+                // install blocker renders on its own line so neither hides the other.
+                // ponytail: getIdentifier over a generated 42-entry string map; a
+                // static when-map is only worth it if lint ever flags this site.
+                fun codeText(code: com.clonetheapp.core.error.ErrorCode) =
+                    getString(resources.getIdentifier("err_${code.name}", "string", packageName))
+                val (installCode, storageCode) = doneBlockCodes(state.installBlockedBy, vm.storageError)
+                installCode?.let { block.text = codeText(it); block.visibility = View.VISIBLE }
+                storageCode?.let { storage.text = codeText(it); storage.visibility = View.VISIBLE }
             }
             is CloneState.Failed -> {
                 title.setText(R.string.result_failed)

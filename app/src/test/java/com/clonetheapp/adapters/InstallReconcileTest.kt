@@ -2,6 +2,8 @@ package com.clonetheapp.adapters
 
 import com.clonetheapp.core.error.ErrorCode.INSTALL_SESSION_FAILED
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -90,10 +92,67 @@ class InstallReconcileTest {
     }
 
     @Test
+    fun `the real adapter never swallows a package manager throw`() {
+        val source = java.io.File("src/main/java/com/clonetheapp/adapters/InstalledAppsAdapter.kt")
+        assertTrue("the adapter source must be on the test working dir", source.isFile)
+        val body = source.readText().substringAfter("override fun packageFacts")
+        assertFalse(
+            "R3-5: swallowing a PM throw reads as ABSENT and turns a reported success into a false failure",
+            body.contains("runCatching"),
+        )
+    }
+
+    @Test
     fun `success status with the package absent is a typed failure`() {
         assertEquals(
             InstallOutcome.Failed(INSTALL_SESSION_FAILED),
             reconciler(present = false).reconcile("com.gone", InstallIntent.FreshInstall, InstallOutcome.Success()),
+        )
+    }
+
+    // --- R3-4: a reported success must pass the same identity gate as a failure ---
+
+    @Test
+    fun `success status with a different signer is not a success`() {
+        assertEquals(
+            "R3-4: a foreign same-name package must never carry a reported success",
+            InstallOutcome.Failed(INSTALL_SESSION_FAILED),
+            reconciler(facts = InstalledPackageFacts(7, "signer-evil"))
+                .reconcile("com.clone", InstallIntent.FreshInstall, InstallOutcome.Success()),
+        )
+    }
+
+    @Test
+    fun `success status with a different version is not a success`() {
+        assertEquals(
+            InstallOutcome.Failed(INSTALL_SESSION_FAILED),
+            reconciler(facts = InstalledPackageFacts(6, "signer-aa"))
+                .reconcile("com.clone", InstallIntent.FreshInstall, InstallOutcome.Success()),
+        )
+    }
+
+    @Test
+    fun `success status with a matching identity keeps the reported outcome`() {
+        assertEquals(
+            "R3-4: a genuinely matching install stays a plain reported success (not an upgrade)",
+            InstallOutcome.Success(),
+            reconciler().reconcile("com.clone", InstallIntent.FreshInstall, InstallOutcome.Success()),
+        )
+    }
+
+    @Test
+    fun `success status with an unknown expected identity keeps the reported outcome`() {
+        assertEquals(
+            "R3-4: an unprovable EXPECTED identity keeps the reported success, never invents a failure",
+            InstallOutcome.Success(),
+            reconciler(artifactFacts = null)
+                .reconcile("com.clone", InstallIntent.FreshInstall, InstallOutcome.Success()),
+        )
+        assertEquals(
+            "R3-4: a known expected identity that the installed facts cannot prove is fail-closed",
+            InstallOutcome.Failed(INSTALL_SESSION_FAILED),
+            reconciler(facts = InstalledPackageFacts(7, null))
+                .reconcile("com.clone", InstallIntent.FreshInstall, InstallOutcome.Success()),
         )
     }
 

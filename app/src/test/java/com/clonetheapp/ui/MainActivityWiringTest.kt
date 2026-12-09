@@ -76,18 +76,30 @@ class MainActivityWiringTest {
         override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
     }
 
+    private class QueuingDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+            queue += block
+        }
+
+        fun flush() {
+            while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+    }
+
     private fun newVm(
         run: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact,
         scratchRoot: File? = null,
         durableRoot: File? = null,
         releaseArtifact: (CloneArtifact) -> Unit = {},
+        io: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Unconfined,
     ) = CloneViewModel(
         saf = FakeSaf(),
         installedApps = FakeInstalled(),
         installAdapter = FakeInstall(),
         output = fakeOutput,
         runPipeline = run,
-        ioDispatcher = Dispatchers.Unconfined,
+        ioDispatcher = io,
         scope = CoroutineScope(Dispatchers.Unconfined),
         releaseArtifact = releaseArtifact,
         scratchRoot = scratchRoot,
@@ -183,6 +195,21 @@ class MainActivityWiringTest {
     }
 
     @Test
+    fun `mid copy failure leaves no partial durable dir`() {
+        val root = Files.createTempDirectory("durable-partial").toFile()
+        val durable = File(root, APKS_MEMBERS_PREFIX + "run")
+        val copyable = File(root, "copyable.apk").apply { writeText("base") }
+        val missing = File(root, "missing.apk") // never created: copyTo throws mid-batch
+        val archive = CloneArtifact.ApksArchive(File(root, "out.apks"), listOf(copyable, missing))
+
+        val failure = runCatching { publishDurableArtifact(archive, durable) }.exceptionOrNull()
+
+        assertTrue(failure is CloneException)
+        assertEquals(ErrorCode.OUTPUT_WRITE_FAILED, (failure as CloneException).code)
+        assertFalse("R3-8: a mid-copy failure must not leave a partial member dir", durable.exists())
+    }
+
+    @Test
     fun `durable copies are deleted when the done screen exits`() {
         val outDir = Files.createTempDirectory("done-release").toFile()
         val durable = File(outDir, APKS_MEMBERS_PREFIX + "run").apply { mkdirs() }
@@ -263,14 +290,17 @@ class MainActivityWiringTest {
     }
 
     @Test
-    fun `vm init sweeps stale run scratch`() {
+    fun `vm construction never sweeps on the main thread and the queued sweep still runs`() {
         val cache = Files.createTempDirectory("vm-sweep").toFile()
         val stale = File(cache, "pipeline-run-dead").apply {
             mkdirs()
             setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
         }
-        newVm({ _, _, _ -> firstRun }, scratchRoot = cache)
-        assertFalse("VM init must sweep pre-process run dirs", stale.exists())
+        val io = QueuingDispatcher()
+        newVm({ _, _, _ -> firstRun }, scratchRoot = cache, io = io)
+        assertTrue("R3-7: construction (onCreate) must not do disk work", stale.exists())
+        io.flush()
+        assertFalse("R3-7: the sweep still happens, just off main", stale.exists())
     }
 
     @Test
@@ -280,8 +310,31 @@ class MainActivityWiringTest {
             mkdirs()
             setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
         }
-        newVm({ _, _, _ -> firstRun }, durableRoot = durable)
+        val io = QueuingDispatcher()
+        newVm({ _, _, _ -> firstRun }, durableRoot = durable, io = io)
+        io.flush()
         assertFalse("A11: a dead process's durable batch is never live", stale.exists())
+    }
+
+    @Test
+    fun `durable member batches are rooted under cache and never the user store`() {
+        val cache = Files.createTempDirectory("durable-root").toFile()
+        val durable = newDurableDir(cache)
+        assertEquals("R3-10: the member root lives in cacheDir", cache, durable.parentFile)
+        assertTrue(durable.name.startsWith(APKS_MEMBERS_PREFIX))
+        assertNotEquals("each run gets its own batch", durable.name, newDurableDir(cache).name)
+    }
+
+    @Test
+    fun `done renders the install blocker and the storage failure side by side`() {
+        assertEquals(
+            "R3-6: neither blocker may hide the other",
+            ErrorCode.INSTALL_SESSION_FAILED to ErrorCode.OUTPUT_WRITE_FAILED,
+            doneBlockCodes(ErrorCode.INSTALL_SESSION_FAILED, ErrorCode.OUTPUT_WRITE_FAILED),
+        )
+        assertEquals(null to ErrorCode.OUTPUT_WRITE_FAILED, doneBlockCodes(null, ErrorCode.OUTPUT_WRITE_FAILED))
+        assertEquals(ErrorCode.INSTALL_SESSION_FAILED to null, doneBlockCodes(ErrorCode.INSTALL_SESSION_FAILED, null))
+        assertEquals(null to null, doneBlockCodes(null, null))
     }
 
     // --- A10: the reconciled install is visible in the Done rendering input ---

@@ -2,7 +2,6 @@ package com.clonetheapp.ui
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
-import android.text.Editable
 import android.view.LayoutInflater
 import android.widget.Button
 import android.widget.EditText
@@ -12,18 +11,18 @@ import com.clonetheapp.adapters.CANCELED_PICK_DETAIL
 import com.clonetheapp.adapters.KeyBackupManager
 
 /**
- * B8/A13: read the field straight into a CharArray via the Editable's GetChars
- * API, with no intermediate String for the manager to outlive.
+ * B8/A13 (round 3): read a field's characters straight into a CharArray with no
+ * intermediate String for the manager to outlive. Works on any CharSequence, so
+ * the dialog hands an Editable directly to the manager, which zeroes the array.
  * Residual: the IME and the Editable's own backing storage are framework-owned
  * and may retain their own copies; this removes only the app-built String.
  */
-internal fun Editable.toSecretChars(): CharArray =
-    CharArray(length).also { getChars(0, length, it, 0) }
+internal fun CharSequence.toSecretChars(): CharArray = CharArray(length) { this[it] }
 
 /**
  * Reachable key-backup entry point (spec section 5 v1 UI): export with a
  * passphrase or import from a previously exported file. Wired to the
- * [KeyBackupManager] seam; the real manager lands in Task 12.
+ * [KeyBackupManager] seam.
  * B6/B8: the triggering control is disabled while its request is in flight,
  * both fields are cleared when an action completes and on dismiss, and a
  * canceled SAF pick re-enables silently (no error toast).
@@ -58,7 +57,7 @@ object KeyBackupDialog {
 
         exportButton.setOnClickListener {
             setBusy(true) // no superseding request while one is in flight
-            manager.export(exportPass.text.toString().toCharArray()) { result ->
+            manager.export(exportPass.text.toSecretChars()) { result ->
                 exportPass.text?.clear()
                 importPass.text?.clear()
                 setBusy(false)
@@ -67,7 +66,7 @@ object KeyBackupDialog {
         }
         importButton.setOnClickListener {
             setBusy(true)
-            manager.import(importPass.text.toString().toCharArray()) { result ->
+            manager.import(importPass.text.toSecretChars()) { result ->
                 exportPass.text?.clear()
                 importPass.text?.clear()
                 setBusy(false)

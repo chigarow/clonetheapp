@@ -65,21 +65,17 @@ class CloneViewModel(
     /** Invoked on the main dispatcher when the persisted store tree is revoked or mirror fails. */
     var onOutputRevoked: ((CloneException) -> Unit)? = null
 
-    /**
-     * Invoked on the main dispatcher after a staged pick lands, BEFORE the
-     * SourceReady render (round 2 F2 / round 4 A3+4): the shell binds the
-     * DELIVERED staged file — no shared adapter state is read.
-     */
-    var onFilePicked: ((java.io.File) -> Unit)? = null
-
     init {
         // The store may fire the revoke callback from any thread (keep runs on
         // ioDispatcher); marshal it to the VM scope (main) before UI touches it.
         output.setOnTreeRevoked { e -> scope.launch { onOutputRevoked?.invoke(e) } }
-        // A11: a pipeline-run dir from a previous process can never be live now.
+        // A11/R3-7: a pipeline-run dir from a previous process can never be live
+        // now; the sweep is disk work, so it never blocks construction (onCreate).
         val now = System.currentTimeMillis()
-        scratchRoot?.let { sweepStaleRunDirs(it, now) }
-        durableRoot?.let { sweepStaleRunDirs(it, now) }
+        scope.launch(ioDispatcher) {
+            scratchRoot?.let { sweepStaleRunDirs(it, now) }
+            durableRoot?.let { sweepStaleRunDirs(it, now) }
+        }
     }
 
     val state: CloneState get() = machine.state
@@ -105,6 +101,9 @@ class CloneViewModel(
 
     /** A2: the source the next/queued run reads; owned here so recreation cannot lose it. */
     private var sourceBinding: CloneSourceBinding? = null
+
+    /** A3/R3-2: a genuine finish tears the VM down; late callbacks and events are dropped. */
+    @Volatile private var disposed = false
 
     /** A1: the durable artifact of the current Done episode (survives InstallPending). */
     private var durableArtifact: CloneArtifact? = null
@@ -170,7 +169,6 @@ class CloneViewModel(
                             return@launch
                         }
                         sourceBinding = CloneSourceBinding(file = delivery.stagedFile, installedPackage = null)
-                        onFilePicked?.invoke(delivery.stagedFile) // A4: staged bind FIRST
                         dispatch(CloneEvent.FilePicked(delivery.summary, installedPackages()))
                     }
                 },
@@ -218,21 +216,26 @@ class CloneViewModel(
     }
 
     /**
-     * A3: a genuine finish (not a configuration change) tears the retained VM
-     * down: no late render, and the install session is abandoned so the platform
-     * dialog cannot outlive the app's UI.
+     * A3/R3-2: a genuine finish (not a configuration change) tears the retained VM
+     * down: no late render, the install session is abandoned, and the durable member
+     * batch is released (its Done episode can never be rendered again).
      */
     fun dispose() {
+        disposed = true
         runGeneration += 1
         installGeneration += 1
         runJob?.cancel()
         installAdapter.cancelActiveSession()
+        releaseDurable()
+        onUpdate = null
+        onOutputRevoked = null
         scope.cancel()
     }
 
     fun install() {
         val spec = activeSpec ?: return
         val toInstall = artifact ?: return
+        storageError = null // R3-6: a new install episode never renders a stale Keep failure
         dispatch(CloneEvent.InstallRequested)
         installActionConsumed = false
         // Unconditional after dispatch: nothing may bail between InstallRequested
@@ -260,13 +263,20 @@ class CloneViewModel(
                 // off main before rendering.
                 scope.launch(ioDispatcher) {
                     if (installGeneration != gen) return@launch
-                    when (val reconciled = reconciler.reconcile(spec.clonePackage, intent, outcome)) {
-                        is InstallOutcome.PendingUserAction -> {
-                            installActionConsumed = false
-                            dispatch(CloneEvent.InstallUserActionReady(reconciled.intentSender))
+                    val reconciled = reconciler.reconcile(spec.clonePackage, intent, outcome)
+                    // R3-3: the machine is main-confined. This is the ONLY hop back,
+                    // and the generation is re-checked HERE so a Cancel that landed
+                    // while the reconcile ran can never be resurrected as Done.
+                    scope.launch {
+                        if (disposed || installGeneration != gen) return@launch
+                        when (reconciled) {
+                            is InstallOutcome.PendingUserAction -> {
+                                installActionConsumed = false
+                                dispatch(CloneEvent.InstallUserActionReady(reconciled.intentSender))
+                            }
+                            is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(reconciled.code))
+                            is InstallOutcome.Success -> dispatch(CloneEvent.InstallCompleted(reconciled = reconciled.reconciled))
                         }
-                        is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(reconciled.code))
-                        is InstallOutcome.Success -> dispatch(CloneEvent.InstallCompleted(reconciled = reconciled.reconciled))
                     }
                 }
             }
@@ -298,13 +308,18 @@ class CloneViewModel(
         val toKeep = artifact ?: return
         // A7: file work runs off the main thread; a storage failure is SURFACED
         // but the machine stays on Done, so the artifact never becomes unreachable.
+        // R3-3: the IO block returns the code; only the main hop touches VM state.
         scope.launch(ioDispatcher) {
-            try {
+            val failure = try {
                 output.keep(toKeep)
-                storageError = null
-                onUpdate?.invoke()
+                null
             } catch (e: CloneException) {
-                storageError = e.code
+                e.code
+            }
+            if (disposed) return@launch
+            scope.launch {
+                if (disposed) return@launch
+                storageError = failure
                 onUpdate?.invoke()
             }
         }
@@ -316,6 +331,9 @@ class CloneViewModel(
         exportInFlight = true
         onUpdate?.invoke() // shell disables the control before the picker opens
         output.export(toExport) { outcome ->
+            // R3-2: the store posts this to main; a genuine finish may have landed
+            // while the picker was open (or the copy ran), so never touch the old sink.
+            if (disposed) return@export
             exportInFlight = false
             // A7: canceled = no transition, no error; Failed = Done stays reachable.
             storageError = (outcome as? ExportOutcome.Failed)?.code
@@ -352,6 +370,10 @@ class CloneViewModel(
     private fun installedPackages(): Set<String> = installedApps.listInstalled().map { it.packageName }.toSet()
 
     private fun dispatch(event: CloneEvent) {
+        if (disposed) return
+        // R3-6: a new Done episode starts clean; a failed Keep's code belongs to the
+        // episode that produced it, never to a later install/run result.
+        if (event is CloneEvent.Succeeded || event is CloneEvent.InstallCompleted) storageError = null
         machine.dispatch(event)
         val current = machine.state
         if (current is CloneState.Done) {
@@ -374,8 +396,9 @@ class CloneViewModel(
 /**
  * A1: pipeline scratch dies with the run, but a split set's installable members
  * live there. Copy the signed members into a run-owned durable dir under
- * [durableDir] and return durable copies as the artifact; SingleApk already
- * publishes to outDir and is passed through untouched.
+ * [durableDir] (cacheDir, never the user-visible clones dir) and return durable
+ * copies as the artifact; SingleApk already publishes to outDir and is passed
+ * through untouched. R3-8: a mid-copy failure deletes the partial batch.
  */
 internal fun publishDurableArtifact(artifact: CloneArtifact, durableDir: File): CloneArtifact {
     if (artifact !is CloneArtifact.ApksArchive) return artifact
@@ -385,14 +408,18 @@ internal fun publishDurableArtifact(artifact: CloneArtifact, durableDir: File): 
             File(durableDir, member.name).also { member.copyTo(it, overwrite = true) }
         }
         artifact.copy(members = copies)
-    } catch (e: java.io.IOException) {
+    } catch (e: Exception) {
         // A1: a failed publish must not crash the run; it is a typed storage failure.
+        durableDir.deleteRecursively() // R3-8: no partial member batch may survive
         throw CloneException(ErrorCode.OUTPUT_WRITE_FAILED, member = "artifact", detail = "cannot publish members: ${e.message}")
     }
 }
 
 /** Prefix of a durable member batch; the startup sweep recognises and prunes it. */
 internal const val APKS_MEMBERS_PREFIX = "pipeline-members-"
+
+/** R3-10: the durable member root lives under cacheDir, outside the user-visible store. */
+internal fun newDurableDir(cacheDir: File): File = File(cacheDir, APKS_MEMBERS_PREFIX + java.util.UUID.randomUUID())
 
 /** A1: releasing a split set deletes its durable batch; the outer archive stays. */
 internal fun deleteDurableMembers(artifact: CloneArtifact) {
@@ -428,3 +455,13 @@ internal fun sweepStaleRunDirs(cacheDir: File, nowMs: Long): Int {
 /** A10: additive Done suffix for a reconciled install; the 42 err_* strings are untouched. */
 internal fun doneArtifactLine(artifactLine: String, reconciled: Boolean, verifiedSuffix: String): String =
     if (reconciled) "$artifactLine $verifiedSuffix" else artifactLine
+
+/**
+ * R3-6: the Done screen surfaces BOTH blockers; a storage failure never hides the
+ * typed install blocker (and vice versa). Order: install blocker first.
+ */
+internal fun doneBlockCodes(
+    installBlockedBy: com.clonetheapp.core.error.ErrorCode?,
+    storageError: com.clonetheapp.core.error.ErrorCode?,
+): Pair<com.clonetheapp.core.error.ErrorCode?, com.clonetheapp.core.error.ErrorCode?> =
+    installBlockedBy to storageError

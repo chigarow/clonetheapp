@@ -1,7 +1,7 @@
 package com.clonetheapp.adapters
 
 import com.clonetheapp.core.error.ErrorCode.INPUT_UNREADABLE
-import com.clonetheapp.core.error.ErrorCode.OUTPUT_WRITE_FAILED
+import com.clonetheapp.core.error.ErrorCode.INSUFFICIENT_STORAGE
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
@@ -59,9 +59,42 @@ class SafStagingGuardTest {
             requiredFreeBytes = 500,
             freeBytes = { 499 },
         )
-        assertEquals("A12: a full volume is a typed storage failure", OUTPUT_WRITE_FAILED, failure?.code)
+        assertEquals("R3-11: a full volume is INSUFFICIENT_STORAGE, not a generic write failure", INSUFFICIENT_STORAGE, failure?.code)
         assertFalse("nothing may be opened when staging cannot fit", opened)
         assertFalse(staged.exists())
+    }
+
+    @Test
+    fun `mid copy ENOSPC is a typed storage failure`() {
+        val enospc = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("write failed: No space left on device")
+        }
+        val failure = openAndStagePicked(
+            open = { enospc },
+            staged = staged,
+            capBytes = 1024,
+            name = "pick.apk",
+            requiredFreeBytes = 0,
+            freeBytes = { Long.MAX_VALUE },
+        )
+        assertEquals("R3-11: a copy that hits ENOSPC must not read as INPUT_UNREADABLE", INSUFFICIENT_STORAGE, failure?.code)
+        assertFalse("the partial staged file is deleted", staged.exists())
+    }
+
+    @Test
+    fun `mid copy ordinary io failure stays an input failure`() {
+        val broken = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("Input/output error")
+        }
+        val failure = openAndStagePicked(
+            open = { broken },
+            staged = staged,
+            capBytes = 1024,
+            name = "pick.apk",
+            requiredFreeBytes = 0,
+            freeBytes = { Long.MAX_VALUE },
+        )
+        assertEquals(INPUT_UNREADABLE, failure?.code)
     }
 
     @Test
