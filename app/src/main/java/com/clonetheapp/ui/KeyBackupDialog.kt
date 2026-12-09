@@ -1,6 +1,6 @@
 package com.clonetheapp.ui
 
-import android.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.view.LayoutInflater
 import android.widget.Button
@@ -26,7 +26,7 @@ object KeyBackupDialog {
                 Toast.LENGTH_SHORT,
             ).show()
         }
-        val dialog = AlertDialog.Builder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(R.string.key_backup_title)
             .setView(view)
             .setNegativeButton(R.string.cancel, null)

@@ -1,7 +1,7 @@
 package com.clonetheapp.adapters
 
 import android.app.Activity
-import android.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -157,7 +157,7 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
 
         /** Re-pick prompt for a revoked store folder; wired to [chooseFolder]. */
         fun revokedPrompt(activity: Activity, store: AndroidOutputStore) {
-            AlertDialog.Builder(activity)
+            MaterialAlertDialogBuilder(activity)
                 .setTitle(R.string.storage_folder_revoked)
                 .setMessage(R.string.storage_folder_revoked_hint)
                 .setPositiveButton(R.string.choose_again) { _, _ -> store.chooseFolder() }
