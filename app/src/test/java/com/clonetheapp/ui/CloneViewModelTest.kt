@@ -18,6 +18,7 @@ import com.clonetheapp.core.pipeline.CloneSpec
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.SourceSummary
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -94,6 +95,7 @@ class CloneViewModelTest {
         installed: InstalledAppsAdapter = FakeInstalled(),
         artifactFacts: (CloneArtifact) -> ExpectedInstallFacts? = expectedFacts,
         releaseArtifact: (CloneArtifact) -> Unit = {},
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
         saf = FakeSaf(),
@@ -101,7 +103,7 @@ class CloneViewModelTest {
         installAdapter = install,
         output = output,
         runPipeline = runPipeline,
-        ioDispatcher = Dispatchers.Unconfined,
+        ioDispatcher = ioDispatcher,
         scope = CoroutineScope(Dispatchers.Unconfined),
         releaseArtifact = releaseArtifact,
         artifactFacts = artifactFacts,
@@ -1032,6 +1034,101 @@ class CloneViewModelTest {
             )
         } finally {
             mainExec.shutdownNow()
+        }
+    }
+
+    // --- L2 (round-3 council lows): Progress is main confined; a late one cannot win ---
+
+    @Test fun `late progress after cancel is main confined and leaves idle`() {
+        val mainExec = Executors.newSingleThreadExecutor { r -> Thread(r, "l2-main") }
+        val mainDispatcher = mainExec.asCoroutineDispatcher()
+        val mainName = mainExec.submit(Callable { Thread.currentThread().name }).get()
+        fun <T> onMain(block: () -> T): T = mainExec.submit(Callable(block)).get()
+        try {
+            val sinkHeld = CountDownLatch(1)
+            val releaseRun = CompletableDeferred<Unit>()
+            var progress: ((String, Int) -> Unit)? = null
+            val vm = CloneViewModel(
+                saf = FakeSaf(),
+                installedApps = FakeInstalled(),
+                installAdapter = FakeInstall(),
+                output = fakeOutput,
+                runPipeline = { spec, _, onProgress ->
+                    progress = onProgress
+                    sinkHeld.countDown()
+                    releaseRun.await()
+                    CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+                },
+                ioDispatcher = Dispatchers.IO,
+                scope = CoroutineScope(mainDispatcher),
+            )
+            val renderThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            onMain {
+                vm.onUpdate = { renderThreads += Thread.currentThread().name }
+                vm.chooseInstalled(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+                vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // run starts on main, suspends
+            }
+            assertTrue("the run must expose its progress sink", sinkHeld.await(2, TimeUnit.SECONDS))
+            // realRun reports progress from Dispatchers.Default; the VM must marshal that hop.
+            val worker = Thread { progress!!("cloning", 15) }
+            worker.start()
+            worker.join(2_000)
+
+            onMain { vm.cancel() }
+            progress!!("cloning", 99) // a straggler after Cancel: never a render, never Running
+            assertEquals("L2: a late Progress must not move the canceled machine", CloneState.Idle, onMain { vm.state })
+            releaseRun.complete(Unit)
+            mainExec.submit {}.get(2, TimeUnit.SECONDS)
+            assertEquals(CloneState.Idle, onMain { vm.state })
+            assertTrue(
+                "L2: Progress must dispatch on main, saw $renderThreads",
+                renderThreads.isNotEmpty() && renderThreads.all { it.startsWith(mainName) },
+            )
+        } finally {
+            mainExec.shutdownNow()
+        }
+    }
+
+    // --- L4 (round-3 council lows): Cancel during the PM query never starts a claim ---
+
+    @Test fun `cancel during a held package query never claims an install`() {
+        val ioExec = Executors.newSingleThreadExecutor { r -> Thread(r, "l4-io") }
+        try {
+            val pmEntered = CountDownLatch(1)
+            val releasePm = CountDownLatch(1)
+            val installed = object : InstalledAppsAdapter {
+                @Volatile var hold = false
+
+                override fun listInstalled(): List<AppEntry> {
+                    if (hold) {
+                        pmEntered.countDown()
+                        releasePm.await(2, TimeUnit.SECONDS)
+                    }
+                    return listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+                }
+            }
+            var claims = 0
+            val installing = object : InstallAdapter {
+                override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                    claims += 1
+                    onResult(InstallOutcome.Success())
+                }
+            }
+            val vm = vm(install = installing, installed = installed, ioDispatcher = ioExec.asCoroutineDispatcher())
+            vm.chooseInstalled(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+            vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // Done
+            installed.hold = true
+            vm.install()
+            assertTrue("the install must reach the package query", pmEntered.await(2, TimeUnit.SECONDS))
+
+            vm.cancel() // lands while the PM query is held
+            releasePm.countDown()
+            ioExec.submit {}.get(2, TimeUnit.SECONDS) // the abandoned attempt is over
+
+            assertEquals("L4: a Cancel must not let the adapter start a claim", 0, claims)
+            assertEquals("L4: the canceled episode stays Idle", CloneState.Idle, vm.state)
+        } finally {
+            ioExec.shutdownNow()
         }
     }
 

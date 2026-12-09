@@ -253,6 +253,10 @@ class CloneViewModel(
             // T12 wiring: reinstalling over a live clone is an update (preflight's
             // signer/downgrade checks apply); a fresh package installs as fresh.
             val intent = if (spec.clonePackage in installedPackages()) InstallIntent.Update else InstallIntent.FreshInstall
+            // L4: the PM query may hold while a Cancel lands. Re-check after it so the
+            // adapter never claims a session whose outcome is already stale (the same
+            // generation-guard abandon used at the start of this block).
+            if (installGeneration != gen) return@launch
             val reconciler = InstallReconciler(
                 packageFacts = { pkg -> installedApps.packageFacts(pkg) },
                 expectedFacts = { artifactFacts(toInstall) },
@@ -335,8 +339,13 @@ class CloneViewModel(
             // while the picker was open (or the copy ran), so never touch the old sink.
             if (disposed) return@export
             exportInFlight = false
-            // A7: canceled = no transition, no error; Failed = Done stays reachable.
-            storageError = (outcome as? ExportOutcome.Failed)?.code
+            // A7/L3: Failed = Done stays reachable; Exported clears; Canceled changes
+            // nothing, so a Keep failure that is still true must survive a backed-out pick.
+            when (outcome) {
+                is ExportOutcome.Failed -> storageError = outcome.code
+                is ExportOutcome.Exported -> storageError = null
+                is ExportOutcome.Canceled -> Unit
+            }
             onUpdate?.invoke()
         }
     }
@@ -357,7 +366,12 @@ class CloneViewModel(
         runJob = scope.launch {
             try {
                 val artifact =
-                    runPipeline(spec, binding) { stage, pct -> if (runGeneration == gen) dispatch(CloneEvent.Progress(stage, pct)) }
+                    runPipeline(spec, binding) { stage, pct ->
+                        // L2: the real pipeline reports from Dispatchers.Default; this hop
+                        // re-checks the generation ON the main-confined scope, so a Progress
+                        // that races a Cancel can never dispatch off main or after the cancel.
+                        scope.launch { if (runGeneration == gen) dispatch(CloneEvent.Progress(stage, pct)) }
+                    }
                 if (runGeneration != gen) return@launch // stale run terminal
                 dispatch(CloneEvent.Succeeded(artifact))
             } catch (e: CloneException) {

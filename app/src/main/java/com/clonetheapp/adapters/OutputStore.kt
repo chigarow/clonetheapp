@@ -231,9 +231,12 @@ internal fun storageFailure(e: IOException, target: String): CloneException =
     }
 
 internal fun storageExhausted(e: IOException): Boolean {
-    // The reason string alone decides: file paths and outer messages may carry
-    // "space"/"quota" without any storage problem (same rules as ApksWriter).
-    val reason = ((e as? java.nio.file.FileSystemException)?.reason ?: e.message)?.lowercase(java.util.Locale.US)
-        ?: return false
-    return "space" in reason || "quota" in reason
+    // L5: only errno-shaped text decides: the ENOSPC/EDQUOT token in the message
+    // (the platform's ErrnoException format, "open failed: ENOSPC (...)") or the
+    // canonical strerror phrase NIO keeps in FileSystemException.reason. A bare
+    // "space"/"quota" can just be a path component, so it must not decide.
+    val reason = (e as? java.nio.file.FileSystemException)?.reason ?: e.message
+    val text = reason?.lowercase(java.util.Locale.US) ?: return false
+    return "enospc" in text || "edquot" in text ||
+        "no space left on device" in text || "quota exceeded" in text
 }

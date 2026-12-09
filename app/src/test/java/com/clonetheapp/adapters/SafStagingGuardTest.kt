@@ -98,6 +98,22 @@ class SafStagingGuardTest {
     }
 
     @Test
+    fun `a path containing space is not a storage exhaustion`() {
+        val misleading = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("/storage/emulated/0/My space photos/pick.apk: read failed")
+        }
+        val failure = openAndStagePicked(
+            open = { misleading },
+            staged = staged,
+            capBytes = 1024,
+            name = "pick.apk",
+            requiredFreeBytes = 0,
+            freeBytes = { Long.MAX_VALUE },
+        )
+        assertEquals("L5: a path substring must not read as INSUFFICIENT_STORAGE", INPUT_UNREADABLE, failure?.code)
+    }
+
+    @Test
     fun `enough free space stages the pick`() {
         val failure = openAndStagePicked(
             open = { ByteArrayInputStream(ByteArray(8)) },

@@ -54,6 +54,45 @@ class OutputStoreErrorMappingTest {
         assertEquals(OUTPUT_WRITE_FAILED, e.code)
     }
 
+    @Test
+    fun `errno ENOSPC text maps to insufficient storage`() {
+        val e = storageFailure(java.io.FileNotFoundException("/data/x.apk: open failed: ENOSPC (No space left on device)"), "x.apk")
+        assertEquals(INSUFFICIENT_STORAGE, e.code)
+    }
+
+    // --- L3 (round-3 council lows): a canceled export cannot clear a still-true Keep failure ---
+
+    private class FailingKeepExporting(private val outcome: ExportOutcome) : OutputStore {
+        override fun keep(artifact: CloneArtifact): List<File> =
+            throw CloneException(OUTPUT_WRITE_FAILED, outerArtifactName(artifact), "disk gone")
+
+        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(outcome)
+    }
+
+    @Test
+    fun `canceled export keeps a still true keep failure`() {
+        val vm = doneVm(FailingKeepExporting(ExportOutcome.Canceled))
+        vm.keep()
+        assertEquals(OUTPUT_WRITE_FAILED, vm.storageError)
+        vm.export()
+        assertEquals(
+            "L3: a backed-out pick cannot clear a Keep failure that is still true",
+            OUTPUT_WRITE_FAILED,
+            vm.storageError,
+        )
+        assertFalse(vm.exportInFlight)
+    }
+
+    @Test
+    fun `export success clears the keep failure`() {
+        val vm = doneVm(FailingKeepExporting(ExportOutcome.Exported))
+        vm.keep()
+        assertEquals(OUTPUT_WRITE_FAILED, vm.storageError)
+        vm.export()
+        assertNull("L3: a completed export proves the store works", vm.storageError)
+        assertFalse(vm.exportInFlight)
+    }
+
     // --- VM surfacing (Failed state from Done) ---
 
     private class ThrowingKeep : OutputStore {
