@@ -1,7 +1,10 @@
 package com.clonetheapp.ui
 
 import com.clonetheapp.adapters.AppEntry
+import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.ExpectedInstallFacts
+import com.clonetheapp.adapters.HistoryEntry
+import com.clonetheapp.adapters.HistoryStore
 import com.clonetheapp.adapters.ExportOutcome
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstallIntent
@@ -19,6 +22,7 @@ import com.clonetheapp.core.pipeline.CloneSpec
 import com.clonetheapp.domain.CloneEvent
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.CloneStateMachine
+import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +62,10 @@ class CloneViewModel(
     private val scratchRoot: File? = null,
     /** A11: the durable member parent swept at init (a Done state never survives a process). */
     private val durableRoot: File? = null,
+    /** Clone history: one chained writer serializes every operation (see launchHistoryWrite). */
+    private val history: HistoryStore = CloneHistoryStore(
+        File(System.getProperty("java.io.tmpdir"), "clone-history-${System.nanoTime()}.json"),
+    ),
 ) {
     /** Invoked after every machine transition; the Activity re-renders. */
     var onUpdate: (() -> Unit)? = null
@@ -102,6 +110,31 @@ class CloneViewModel(
     /** A2: the source the next/queued run reads; owned here so recreation cannot lose it. */
     private var sourceBinding: CloneSourceBinding? = null
 
+    /** The source summary of the queued run; the history label comes from it. */
+    private var activeSource: SourceSummary? = null
+
+    /** One-shot surface for a rejected update tap; render() is the single consumer. */
+    var updateRejected: Boolean = false
+        private set
+
+    /** Bumped by every new user intent, so a superseded update check lands dead. */
+    @Volatile private var updateCheckGen = 0L
+
+    /** An accepted update started this run: the Succeeded path auto-installs it. */
+    private var updateRunArmed = false
+
+    /** Run generation whose Succeeded must auto-install; ONE consume point (the Succeeded chain). */
+    private var autoInstallRun: Long? = null
+
+    /** Run generation whose install session is already claimed (auto-hop double-claim guard). */
+    private var installClaimedForRun = 0L
+
+    /** Receiver-trust install outcome, set before dispatch and consumed by it. */
+    private var installOutcome: String? = null
+
+    /** The tail of the history write chain; captures keep submission order end to end. */
+    @Volatile private var historyWriteJob: Job? = null
+
     /** A3/R3-2: a genuine finish tears the VM down; late callbacks and events are dropped. */
     @Volatile private var disposed = false
 
@@ -141,6 +174,8 @@ class CloneViewModel(
 
     fun pickApkFile() {
         pickGeneration += 1
+        updateCheckGen += 1
+        updateRunArmed = false
         saf.openApk()
     }
 
@@ -169,6 +204,7 @@ class CloneViewModel(
                             return@launch
                         }
                         sourceBinding = CloneSourceBinding(file = delivery.stagedFile, installedPackage = null)
+                        activeSource = delivery.summary
                         dispatch(CloneEvent.FilePicked(delivery.summary, installedPackages()))
                     }
                 },
@@ -185,16 +221,17 @@ class CloneViewModel(
     }
 
     fun chooseInstalled(entry: AppEntry) {
+        updateCheckGen += 1
+        updateRunArmed = false
         sourceBinding = CloneSourceBinding(file = null, installedPackage = entry.packageName)
-        dispatch(
-            CloneEvent.InstalledAppChosen(
-                SourceSummary(entry.packageName, entry.label, resolvedLabel = entry.label),
-                installedPackages(),
-            ),
-        )
+        val summary = SourceSummary(entry.packageName, entry.label, resolvedLabel = entry.label)
+        activeSource = summary
+        dispatch(CloneEvent.InstalledAppChosen(summary, installedPackages()))
     }
 
     fun submit(clonePackage: String, label: String, keepOriginalLabel: Boolean) {
+        updateCheckGen += 1
+        updateRunArmed = false
         dispatch(
             CloneEvent.FormSubmitted(
                 clonePackage,
@@ -205,7 +242,83 @@ class CloneViewModel(
         if (state is CloneState.FormConfirmed) startRun()
     }
 
+    /**
+     * One-touch update: re-run the pipeline against the live source app with the
+     * stored spec, then install through the normal update path. Pre-checks run on
+     * the calling (main) thread in order; the presence and live-label reads run
+     * on IO and hop back with the generation AND the Idle state re-checked.
+     */
+    fun startUpdate(entry: HistoryEntry) {
+        if (state !is CloneState.Idle) return
+        updateCheckGen += 1
+        val gen = updateCheckGen
+        updateRunArmed = false
+        val valid = entry.sourceKind == "installed" &&
+            PackageNameValidator.isValid(entry.originalPackage) &&
+            PackageNameValidator.isValid(entry.clonePackage) &&
+            entry.clonePackage != entry.originalPackage
+        if (!valid) {
+            rejectUpdate()
+            return
+        }
+        scope.launch(ioDispatcher) {
+            // Presence: only the source package facts prove the app is live; a throw or
+            // a null both mean absent, and the menu row never offers Update without it.
+            val facts = runCatching { installedApps.packageFacts(entry.originalPackage) }.getOrNull()
+            // Label: provenance only. A scan throw or a missing entry falls back to the
+            // stored label and NEVER rejects the update.
+            val appEntry = runCatching {
+                installedApps.listInstalled().firstOrNull { it.packageName == entry.originalPackage }
+            }.getOrNull()
+            scope.launch {
+                if (disposed) return@launch
+                if (state !is CloneState.Idle || updateCheckGen != gen) return@launch
+                if (facts == null) {
+                    rejectUpdate()
+                    return@launch
+                }
+                val liveLabel = appEntry?.label ?: entry.originalLabel
+                activeSource = SourceSummary(entry.originalPackage, fileBase = liveLabel, resolvedLabel = liveLabel)
+                sourceBinding = CloneSourceBinding(file = null, installedPackage = entry.originalPackage)
+                dispatch(
+                    CloneEvent.UpdateStarted(
+                        CloneSpec(entry.originalPackage, entry.clonePackage, entry.labelLiteral, entry.keepOriginalLabel),
+                    ),
+                )
+                updateRunArmed = state is CloneState.FormConfirmed
+                if (state is CloneState.FormConfirmed) startRun()
+            }
+        }
+    }
+
+    /** One-shot read-and-clear of the rejection surface; render() is the single consumer. */
+    fun consumeUpdateRejected(): Boolean {
+        val rejected = updateRejected
+        updateRejected = false
+        return rejected
+    }
+
+    private fun rejectUpdate() {
+        updateRejected = true
+        onUpdate?.invoke()
+    }
+
+    /**
+     * ONE chained history writer: the tail is captured on the CALLING thread
+     * BEFORE launch. Reading the field inside the coroutine would join itself
+     * (the assignment lands before the body runs) and stall every later write.
+     */
+    private fun launchHistoryWrite(block: suspend () -> Unit) {
+        val prior = historyWriteJob
+        historyWriteJob = scope.launch(ioDispatcher) {
+            prior?.join()
+            runCatching { block() }
+        }
+    }
+
     fun cancel() {
+        updateCheckGen += 1
+        updateRunArmed = false
         runJob?.cancel()
         runGeneration += 1 // invalidate any emissions from the cancelled run
         installGeneration += 1
@@ -232,11 +345,15 @@ class CloneViewModel(
         scope.cancel()
     }
 
-    fun install() {
+    fun install(auto: Boolean = false) {
         val spec = activeSpec ?: return
         val toInstall = artifact ?: return
+        // Only the auto hop can lose the race the claim guards: a fast manual install
+        // already claimed a session for this run, so the delayed hop must stay silent.
+        if (auto && installClaimedForRun == runGeneration) return
         storageError = null // R3-6: a new install episode never renders a stale Keep failure
         dispatch(CloneEvent.InstallRequested)
+        installClaimedForRun = runGeneration
         installActionConsumed = false
         // Unconditional after dispatch: nothing may bail between InstallRequested
         // and the adapter invocation, or a PendingUserAction outcome would be lost.
@@ -282,7 +399,11 @@ class CloneViewModel(
                                 dispatch(CloneEvent.InstallUserActionReady(reconciled.intentSender))
                             }
                             is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(reconciled.code))
-                            is InstallOutcome.Success -> dispatch(CloneEvent.InstallCompleted(reconciled = reconciled.reconciled))
+                            is InstallOutcome.Success -> {
+                                // Receiver trust: the only path allowed to record "installed".
+                                installOutcome = "installed"
+                                dispatch(CloneEvent.InstallCompleted(reconciled = reconciled.reconciled))
+                            }
                         }
                     }
                 }
@@ -365,6 +486,10 @@ class CloneViewModel(
         val gen = runGeneration
         activeSpec = spec
         storageError = null
+        // A new run owns a fresh claim; the auto hop consumes the armed flag exactly once.
+        installClaimedForRun = 0L
+        autoInstallRun = if (updateRunArmed) gen else null
+        updateRunArmed = false
         val binding = sourceBinding
         runJob = scope.launch {
             try {
@@ -388,11 +513,21 @@ class CloneViewModel(
 
     private fun dispatch(event: CloneEvent) {
         if (disposed) return
+        val before = machine.state
         // R3-6: a new Done episode starts clean; a failed Keep's code belongs to the
         // episode that produced it, never to a later install/run result.
         if (event is CloneEvent.Succeeded || event is CloneEvent.InstallCompleted) storageError = null
         machine.dispatch(event)
         val current = machine.state
+        // Read AND null: a stale outcome can never write a later install episode.
+        val outcome = installOutcome
+        installOutcome = null
+        recordInstallStatus(before, current, event, outcome)
+        if (event is CloneEvent.Succeeded && current is CloneState.Done &&
+            (before is CloneState.Running || before is CloneState.FormConfirmed)
+        ) {
+            recordSucceeded()
+        }
         if (current is CloneState.Done) {
             durableArtifact = current.artifact
         } else if (current !is CloneState.InstallPending) {
@@ -400,6 +535,70 @@ class CloneViewModel(
             releaseDurable()
         }
         onUpdate?.invoke()
+    }
+
+    /**
+     * Accepted install transitions only, keyed on the pre-state: pending on the
+     * claim, failed on a blocker or a cancel, installed ONLY on receiver trust.
+     * The same-state events never reach a matching branch.
+     */
+    private fun recordInstallStatus(before: CloneState, after: CloneState, event: CloneEvent, outcome: String?) {
+        val clone = activeSpec?.clonePackage ?: return
+        val status = when {
+            before is CloneState.Done && after is CloneState.InstallPending &&
+                event is CloneEvent.InstallRequested -> "pending"
+
+            before is CloneState.InstallPending && after is CloneState.Done &&
+                event is CloneEvent.InstallCompleted -> when {
+                event.blockedBy != null -> "failed"
+                outcome == "installed" -> "installed"
+                else -> null // the bare activity-result shape is not install truth
+            }
+
+            before is CloneState.InstallPending && after is CloneState.Idle &&
+                event is CloneEvent.Canceled -> "failed"
+
+            else -> null
+        } ?: return
+        launchHistoryWrite { history.markInstall(clone, status) }
+    }
+
+    /**
+     * Succeeded: capture the entry ON MAIN (one clock read for both timestamps),
+     * then chain the guarded version read + upsert. The auto-install hop runs
+     * UNCONDITIONALLY after the write attempt, so a throwing store never strands
+     * a one-touch update in Done.
+     */
+    private fun recordSucceeded() {
+        val spec = activeSpec ?: return
+        val now = System.currentTimeMillis()
+        val labelBase = activeSource?.labelBase ?: spec.originalPackage
+        val sourceKind = if (sourceBinding?.installedPackage != null) "installed" else "file"
+        val entry = HistoryEntry(
+            clonePackage = spec.clonePackage,
+            originalPackage = spec.originalPackage,
+            originalLabel = labelBase,
+            labelLiteral = spec.labelLiteral,
+            keepOriginalLabel = spec.keepOriginalLabel,
+            sourceKind = sourceKind,
+            sourceVersionCode = null,
+            createdAtMs = now,
+            updatedAtMs = now,
+            lastInstall = "none",
+        )
+        val gen = runGeneration
+        launchHistoryWrite {
+            // Provenance only: a PM throw leaves the version null, never aborts the hop.
+            val version = runCatching { installedApps.packageFacts(spec.originalPackage)?.versionCode }.getOrNull()
+            runCatching { history.upsert(entry.copy(sourceVersionCode = version)) }
+            scope.launch {
+                if (disposed || runGeneration != gen) return@launch
+                if (autoInstallRun == gen) {
+                    autoInstallRun = null
+                    install(auto = true)
+                }
+            }
+        }
     }
 
     /** A1: one release per Done episode; the kept reference prevents a double release. */

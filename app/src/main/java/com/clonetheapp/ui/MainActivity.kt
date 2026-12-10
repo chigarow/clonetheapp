@@ -22,6 +22,7 @@ import android.widget.TextView
 import com.clonetheapp.R
 import com.clonetheapp.adapters.AndroidInstallAdapter
 import com.clonetheapp.adapters.AndroidKeyBackupManager
+import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.AndroidOutputStore
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstalledPackageFacts
@@ -121,6 +122,7 @@ class MainActivity : AppCompatActivity() {
             scratchRoot = cacheDir,
             // A11/R3-10: orphaned durable member batches (cacheDir) are never live.
             durableRoot = cacheDir,
+            history = CloneHistoryStore(CloneHistoryStore.fileFor(filesDir)),
         )
         // B1: a recreated Activity adopts the live VM (state + running pipeline +
         // pending install survive) and rebinds the Activity-bound seams to itself.

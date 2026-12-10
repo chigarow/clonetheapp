@@ -1,7 +1,9 @@
 package com.clonetheapp.ui
 
 import com.clonetheapp.adapters.AppEntry
+import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.ExportOutcome
+import com.clonetheapp.adapters.HistoryStore
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstallIntent
 import com.clonetheapp.adapters.InstallOutcome
@@ -93,6 +95,7 @@ class MainActivityWiringTest {
         durableRoot: File? = null,
         releaseArtifact: (CloneArtifact) -> Unit = {},
         io: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Unconfined,
+        history: HistoryStore = CloneHistoryStore(File.createTempFile("clone-history", ".json")),
     ) = CloneViewModel(
         saf = FakeSaf(),
         installedApps = FakeInstalled(),
@@ -104,6 +107,7 @@ class MainActivityWiringTest {
         releaseArtifact = releaseArtifact,
         scratchRoot = scratchRoot,
         durableRoot = durableRoot,
+        history = history,
     )
 
     private fun CloneViewModel.pickSource() {

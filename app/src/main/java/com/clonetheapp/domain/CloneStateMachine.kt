@@ -48,6 +48,9 @@ sealed interface CloneEvent {
         val keepOriginalLabel: Boolean,
     ) : CloneEvent
 
+    /** One-touch update from history: re-enter the confirmed form with the stored spec. */
+    data class UpdateStarted(val spec: CloneSpec) : CloneEvent
+
     data class Progress(val stage: String, val progressPct: Int) : CloneEvent
     data object InstallRequested : CloneEvent
     /** Null sender in tests/fakes; the real sender arrives from the install adapter (T12). */
@@ -98,6 +101,8 @@ class CloneStateMachine {
             } else {
                 s
             }
+
+        is CloneEvent.UpdateStarted -> if (s is CloneState.Idle) CloneState.FormConfirmed(e.spec) else s
 
         is CloneEvent.Progress -> when (s) {
             is CloneState.FormConfirmed -> CloneState.Running(e.stage, e.progressPct)

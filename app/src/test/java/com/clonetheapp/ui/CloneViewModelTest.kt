@@ -1,7 +1,10 @@
 package com.clonetheapp.ui
 
 import com.clonetheapp.adapters.AppEntry
+import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.ExpectedInstallFacts
+import com.clonetheapp.adapters.HistoryEntry
+import com.clonetheapp.adapters.HistoryStore
 import com.clonetheapp.adapters.ExportOutcome
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstallIntent
@@ -94,15 +97,17 @@ class CloneViewModelTest {
     private val expectedFacts: (CloneArtifact) -> ExpectedInstallFacts? = { ExpectedInstallFacts(7, "aa") }
 
     private fun vm(
+        saf: SafAdapter = FakeSaf(),
         install: InstallAdapter = FakeInstall(),
         output: OutputStore = fakeOutput,
         installed: InstalledAppsAdapter = FakeInstalled(),
         artifactFacts: (CloneArtifact) -> ExpectedInstallFacts? = expectedFacts,
         releaseArtifact: (CloneArtifact) -> Unit = {},
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        history: HistoryStore = CloneHistoryStore(File.createTempFile("clone-history", ".json")),
         runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
-        saf = FakeSaf(),
+        saf = saf,
         installedApps = installed,
         installAdapter = install,
         output = output,
@@ -111,6 +116,7 @@ class CloneViewModelTest {
         scope = CoroutineScope(Dispatchers.Unconfined),
         releaseArtifact = releaseArtifact,
         artifactFacts = artifactFacts,
+        history = history,
     )
 
     /** Setup shorthand for the helper VMs: issue a pick and deliver it inline. */
@@ -1205,6 +1211,622 @@ class CloneViewModelTest {
         } finally {
             ioExec.shutdownNow()
         }
+    }
+
+    // --- Task 3: one-touch update flow + history recording ---
+
+    private fun updateEntry(
+        clone: String = "com.foo2",
+        original: String = "com.foo",
+        originalLabel: String = "Old",
+        labelLiteral: String? = "Photos 2",
+        keepOriginal: Boolean = false,
+        kind: String = "installed",
+    ) = HistoryEntry(clone, original, originalLabel, labelLiteral, keepOriginal, kind, null, 1L, 1L, "none")
+
+    private class RecordingHistory : HistoryStore {
+        val events = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Any?>>())
+        var onUpsert: (HistoryEntry) -> Unit = {}
+        override fun list(): List<HistoryEntry> = emptyList()
+        override fun upsert(e: HistoryEntry) {
+            events += "upsert" to e
+            onUpsert(e)
+        }
+
+        override fun markInstall(clonePackage: String, status: String) {
+            events += "mark" to "$clonePackage=$status"
+        }
+
+        override fun remove(clonePackage: String) = Unit
+        override fun clear() = Unit
+        fun entries(): List<HistoryEntry> = events.filter { it.first == "upsert" }.map { it.second as HistoryEntry }
+        fun marks(): List<String> = events.filter { it.first == "mark" }.map { it.second as String }
+    }
+
+    private class UpdateInstalled(
+        private val sourceVersion: Long? = 9,
+        private val sourceLabel: String? = "Photos",
+        private val throwListTimes: Int = 0,
+        private val throwFactsAfterFirst: Boolean = false,
+        private val cloneVersion: Long? = 7,
+    ) : InstalledAppsAdapter {
+        private var listCalls = 0
+        private var sourceFactsCalls = 0
+
+        override fun listInstalled(): List<AppEntry> {
+            listCalls += 1
+            if (listCalls <= throwListTimes) throw IllegalStateException("PackageManager died")
+            return listOfNotNull(
+                sourceLabel?.let { AppEntry(it, "com.foo", isSplit = false, versionName = "1.0") },
+                cloneVersion?.let { AppEntry("Photos 2", "com.foo2", isSplit = false, versionName = "1.0") },
+            )
+        }
+
+        override fun packageFacts(packageName: String): InstalledPackageFacts? {
+            if (packageName == "com.foo") {
+                sourceFactsCalls += 1
+                if (throwFactsAfterFirst && sourceFactsCalls > 1) throw IllegalStateException("PackageManager died")
+                return sourceVersion?.let { InstalledPackageFacts(it, "aa") }
+            }
+            return cloneVersion?.let { InstalledPackageFacts(it, "aa") }
+        }
+    }
+
+    private class CapturingInstall(private val outcome: InstallOutcome = InstallOutcome.Success()) : InstallAdapter {
+        var claims = 0
+        var seenIntent: InstallIntent? = null
+        override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+            claims += 1
+            seenIntent = intent
+            onResult(outcome)
+        }
+    }
+
+    /** Presence gate for an in-flight update check: the first source lookup parks on [gate]. */
+    private class GatedFacts(private val entered: CountDownLatch, private val gate: CountDownLatch) : InstalledAppsAdapter {
+        override fun listInstalled() = listOf(
+            AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"),
+            AppEntry("Photos 2", "com.foo2", isSplit = false, versionName = "1.0"),
+        )
+
+        override fun packageFacts(packageName: String): InstalledPackageFacts? {
+            if (packageName == "com.foo") {
+                entered.countDown()
+                gate.await(2, TimeUnit.SECONDS)
+            }
+            return InstalledPackageFacts(9, "aa")
+        }
+    }
+
+    private fun awaitTrue(timeoutMs: Long, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
+    private fun gatedStore(entered: CountDownLatch, release: CountDownLatch, log: MutableList<String>) = object : HistoryStore {
+        override fun list(): List<HistoryEntry> = emptyList()
+        override fun upsert(e: HistoryEntry) {
+            log += "upsert"
+            entered.countDown()
+            release.await(2, TimeUnit.SECONDS)
+        }
+
+        override fun markInstall(clonePackage: String, status: String) {
+            log += "mark:$status"
+            if (status == "pending") {
+                entered.countDown()
+                release.await(2, TimeUnit.SECONDS)
+            }
+        }
+
+        override fun remove(clonePackage: String) = Unit
+        override fun clear() = Unit
+    }
+
+    @Test fun `update from history runs the stored spec and auto installs as an update`() {
+        val specs = mutableListOf<CloneSpec>()
+        val installing = CapturingInstall()
+        val history = RecordingHistory()
+        val vm = vm(install = installing, installed = UpdateInstalled(), history = history) { spec, _, _ ->
+            specs += spec
+            CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+        }
+        vm.startUpdate(updateEntry())
+        assertEquals(listOf(CloneSpec("com.foo", "com.foo2", "Photos 2", false)), specs)
+        assertEquals("the update install must reuse the update path", InstallIntent.Update, installing.seenIntent)
+        assertEquals("the auto install must fire with no further user action", 1, installing.claims)
+        assertTrue("the update run must reach Done", vm.state is CloneState.Done)
+        assertEquals("com.foo2=installed", history.marks().last())
+    }
+
+    @Test fun `history writes chain in submission order with real dispatchers`() {
+        val io = Executors.newFixedThreadPool(2) { r -> Thread(r, "t3-chain") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val vm = vm(
+                install = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(intentSender = null) },
+                ioDispatcher = io.asCoroutineDispatcher(),
+                history = gatedStore(entered, release, log),
+            )
+            vm.pickSource()
+            awaitTrue(2_000) { vm.state is CloneState.SourceReady }
+            vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+            assertTrue("the run upsert must start", entered.await(2, TimeUnit.SECONDS))
+            vm.install() // pending write joins the blocked upsert
+            assertFalse("a later write must wait for the blocked upsert", log.contains("mark:pending"))
+            release.countDown()
+            awaitTrue(2_000) { log.contains("mark:pending") }
+            assertEquals(listOf("upsert", "mark:pending"), log.toList())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `a terminal write lands after a gated pending write`() {
+        val io = Executors.newFixedThreadPool(2) { r -> Thread(r, "t3-term") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val vm = vm(
+                install = CapturingInstall(),
+                installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2")),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                history = gatedStore(entered, release, log),
+            )
+            vm.pickSource()
+            awaitTrue(2_000) { vm.state is CloneState.SourceReady }
+            vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+            awaitTrue(2_000) { log.contains("upsert") }
+            vm.install()
+            assertTrue("the pending write must start", entered.await(2, TimeUnit.SECONDS))
+            assertFalse("the terminal write must wait for pending", log.contains("mark:installed"))
+            release.countDown()
+            awaitTrue(2_000) { log.contains("mark:installed") }
+            assertEquals(listOf("upsert", "mark:pending", "mark:installed"), log.toList())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `accepted install request records pending`() {
+        val history = RecordingHistory()
+        val vm = vm(install = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(null) }, history = history)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        history.events.clear()
+        vm.install()
+        assertEquals(listOf("com.foo2=pending"), history.marks())
+    }
+
+    @Test fun `bare activity result completion records nothing`() {
+        val history = RecordingHistory()
+        val holding = FakeInstall().apply {
+            holdOutcome = true
+            outcome = InstallOutcome.PendingUserAction(null)
+        }
+        val vm = vm(install = holding, history = history)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        vm.installActionCompleted()
+        assertEquals("only the receiver-trust outcome may write installed", listOf("com.foo2=pending"), history.marks())
+    }
+
+    @Test fun `receiver trust success records installed`() {
+        val history = RecordingHistory()
+        val vm = vm(installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2")), history = history)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        assertEquals(listOf("com.foo2=pending", "com.foo2=installed"), history.marks())
+    }
+
+    @Test fun `receiver trust blocker records failed`() {
+        val history = RecordingHistory()
+        val vm = vm(
+            install = FakeInstall().apply { outcome = InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED) },
+            installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2")),
+            history = history,
+        )
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        assertEquals(listOf("com.foo2=pending", "com.foo2=failed"), history.marks())
+    }
+
+    @Test fun `an install launch failure records failed`() {
+        val history = RecordingHistory()
+        val vm = vm(install = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(null) }, history = history)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        vm.installActionLaunchFailed()
+        assertEquals(listOf("com.foo2=pending", "com.foo2=failed"), history.marks())
+    }
+
+    @Test fun `cancel from install pending records failed`() {
+        val history = RecordingHistory()
+        val vm = vm(install = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(null) }, history = history)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        vm.cancel()
+        assertEquals(listOf("com.foo2=pending", "com.foo2=failed"), history.marks())
+    }
+
+    @Test fun `a stale receiver trust outcome never writes a later episode`() {
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val history = RecordingHistory()
+        var hold = false
+        var held: ((InstallOutcome) -> Unit)? = null
+        val installing = object : InstallAdapter {
+            override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                if (hold) held = onResult else onResult(InstallOutcome.Success())
+            }
+        }
+        val vm = vm(install = installing, installed = installed, history = history)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install() // receiver trust success: installed
+        hold = true
+        vm.install() // a NEW episode: pending, outcome held
+        vm.installActionCompleted() // bare completion: null blocker, no trust outcome
+        held?.invoke(InstallOutcome.Success())
+        assertEquals(listOf("com.foo2=pending", "com.foo2=installed", "com.foo2=pending"), history.marks())
+    }
+
+    @Test fun `a throwing history store never blocks the auto install`() {
+        val throwing = object : HistoryStore {
+            override fun list(): List<HistoryEntry> = emptyList()
+            override fun upsert(e: HistoryEntry) = throw IllegalStateException("store died")
+            override fun markInstall(clonePackage: String, status: String) = throw IllegalStateException("store died")
+            override fun remove(clonePackage: String) = Unit
+            override fun clear() = Unit
+        }
+        val installing = CapturingInstall()
+        val vm = vm(install = installing, installed = UpdateInstalled(), history = throwing)
+        vm.startUpdate(updateEntry())
+        assertEquals("the auto install must fire even when the store throws", 1, installing.claims)
+        assertTrue(vm.state is CloneState.Done)
+    }
+
+    @Test fun `a throwing version read never blocks the auto install`() {
+        val installing = CapturingInstall()
+        val history = RecordingHistory()
+        val vm = vm(
+            install = installing,
+            installed = UpdateInstalled(throwFactsAfterFirst = true),
+            history = history,
+        )
+        vm.startUpdate(updateEntry())
+        assertEquals("the guarded version read must not abort the auto install", 1, installing.claims)
+        assertNull("an unreadable version is provenance-null", history.entries().single().sourceVersionCode)
+    }
+
+    @Test fun `the auto install waits for the succeeded upsert`() {
+        val io = Executors.newFixedThreadPool(2) { r -> Thread(r, "t3-order") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val installing = CapturingInstall()
+            val vm = vm(
+                install = installing,
+                installed = UpdateInstalled(),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                history = gatedStore(entered, release, log),
+            )
+            vm.startUpdate(updateEntry())
+            assertTrue("the update upsert must start", entered.await(2, TimeUnit.SECONDS))
+            assertEquals("the auto install must wait for the upsert", 0, installing.claims)
+            release.countDown()
+            awaitTrue(2_000) { log.contains("mark:installed") }
+            assertEquals(1, installing.claims)
+            assertEquals(listOf("upsert", "mark:pending", "mark:installed"), log.toList())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `a manual install during the chained upsert wins the single claim`() {
+        val io = Executors.newFixedThreadPool(2) { r -> Thread(r, "t3-claim") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val installing = CapturingInstall()
+            val vm = vm(
+                install = installing,
+                installed = UpdateInstalled(),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                history = gatedStore(entered, release, log),
+            )
+            vm.startUpdate(updateEntry())
+            assertTrue("the update upsert must start", entered.await(2, TimeUnit.SECONDS))
+            vm.install() // a fast manual install while the chained upsert still runs
+            awaitTrue(2_000) { vm.state is CloneState.Done }
+            release.countDown()
+            awaitTrue(2_000) { log.contains("mark:installed") }
+            assertEquals("the auto hop must not claim a second session", 1, installing.claims)
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `a blocked manual install can be retried`() {
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val installing = object : InstallAdapter {
+            var claims = 0
+            override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+                claims += 1
+                onResult(if (claims == 1) InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED) else InstallOutcome.Success())
+            }
+        }
+        val vm = vm(install = installing, installed = installed)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        assertTrue((vm.state as CloneState.Done).installBlockedBy != null)
+        vm.install()
+        assertEquals("a manual retry always claims", 2, installing.claims)
+        assertNull((vm.state as CloneState.Done).installBlockedBy)
+    }
+
+    @Test fun `a failed update install records failed and keeps the upsert provenance`() {
+        val history = RecordingHistory()
+        val vm = vm(
+            install = FakeInstall().apply { outcome = InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED) },
+            installed = UpdateInstalled(),
+            history = history,
+        )
+        vm.startUpdate(updateEntry())
+        val recorded = history.entries().single()
+        assertEquals("Photos", recorded.originalLabel)
+        assertEquals("Photos 2", recorded.labelLiteral)
+        assertEquals("com.foo2=failed", history.marks().last())
+    }
+
+    @Test fun `a later successful run resets a recorded failure to none`() {
+        val store = CloneHistoryStore(File.createTempFile("clone-history", ".json"))
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val vm = vm(
+            install = FakeInstall().apply { outcome = InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED) },
+            installed = installed,
+            history = store,
+        )
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        assertEquals("failed", store.list().single().lastInstall)
+        vm.cancel()
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals("a fresh run starts clean", "none", store.list().single().lastInstall)
+    }
+
+    @Test fun `a succeeded run records the captured history entry`() {
+        val history = RecordingHistory()
+        val vm = vm(installed = UpdateInstalled(), history = history)
+        vm.chooseInstalled(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val recorded = history.entries().single()
+        assertEquals("com.foo2", recorded.clonePackage)
+        assertEquals("com.foo", recorded.originalPackage)
+        assertEquals("Photos", recorded.originalLabel)
+        assertEquals("Photos 2", recorded.labelLiteral)
+        assertEquals("installed", recorded.sourceKind)
+        assertEquals(9L, recorded.sourceVersionCode ?: -1L)
+        assertEquals("none", recorded.lastInstall)
+        assertEquals("both timestamps come from one capture", recorded.createdAtMs, recorded.updatedAtMs)
+        assertTrue(recorded.createdAtMs > 0)
+    }
+
+    @Test fun `an unresolved saf label falls back to the file base`() {
+        val saf = object : SafAdapter {
+            override fun openApk() = Unit
+
+            override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
+                onPicked(PickDelivery(SourceSummary("com.foo", "photos-file", resolvedLabel = null), File("/fake/p.apk"), displayName = "p"))
+        }
+        val history = RecordingHistory()
+        val vm = vm(saf = saf, history = history)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals("photos-file", history.entries().single().originalLabel)
+    }
+
+    @Test fun `a keep original update refreshes the stored label from the live source`() {
+        val history = RecordingHistory()
+        val vm = vm(installed = UpdateInstalled(sourceLabel = "New"), history = history)
+        vm.startUpdate(updateEntry(originalLabel = "Old", labelLiteral = null, keepOriginal = true))
+        val recorded = history.entries().single()
+        assertEquals("the live source label wins on a keep-original update", "New", recorded.originalLabel)
+        assertNull(recorded.labelLiteral)
+    }
+
+    @Test fun `a missing label entry falls back to the stored label`() {
+        val history = RecordingHistory()
+        val vm = vm(installed = UpdateInstalled(sourceLabel = null), history = history)
+        vm.startUpdate(updateEntry(originalLabel = "Stored"))
+        assertFalse("a label gap never rejects", vm.consumeUpdateRejected())
+        assertEquals("Stored", history.entries().single().originalLabel)
+    }
+
+    @Test fun `a throwing installed scan falls back to the stored label`() {
+        val history = RecordingHistory()
+        val vm = vm(installed = UpdateInstalled(sourceLabel = "New", throwListTimes = 1), history = history)
+        vm.startUpdate(updateEntry(originalLabel = "Stored"))
+        assertFalse("a scan throw never rejects", vm.consumeUpdateRejected())
+        assertEquals("Stored", history.entries().single().originalLabel)
+    }
+
+    @Test fun `a missing source rejects the update once`() {
+        val history = RecordingHistory()
+        val vm = vm(installed = UpdateInstalled(sourceVersion = null), history = history)
+        var updates = 0
+        vm.onUpdate = { updates++ }
+        vm.startUpdate(updateEntry())
+        assertTrue(vm.consumeUpdateRejected())
+        assertFalse("the rejection is one-shot", vm.consumeUpdateRejected())
+        assertEquals("one render for the rejection", 1, updates)
+        assertEquals(CloneState.Idle, vm.state)
+        assertTrue(history.events.isEmpty())
+    }
+
+    @Test fun `invalid history entries reject without dispatching`() {
+        val bad = listOf(
+            updateEntry(kind = "file"),
+            updateEntry(original = "bad"),
+            updateEntry(clone = "Bad"),
+            updateEntry(clone = "com.foo"),
+        )
+        for (entry in bad) {
+            val history = RecordingHistory()
+            val vm = vm(history = history)
+            var updates = 0
+            vm.onUpdate = { updates++ }
+            vm.startUpdate(entry)
+            assertTrue("must reject $entry", vm.consumeUpdateRejected())
+            assertEquals("one render for $entry", 1, updates)
+            assertEquals(CloneState.Idle, vm.state)
+            assertTrue(history.events.isEmpty())
+        }
+    }
+
+    @Test fun `an update tap outside idle is silent`() {
+        val history = RecordingHistory()
+        val vm = vm(history = history)
+        vm.pickSource()
+        vm.startUpdate(updateEntry())
+        assertFalse("a non-idle tap is not a rejection", vm.consumeUpdateRejected())
+        assertTrue(vm.state is CloneState.SourceReady)
+        assertTrue(history.events.isEmpty())
+    }
+
+    @Test fun `a rejected tap kills an in flight check`() {
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t3-super") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val history = RecordingHistory()
+            val vm = vm(
+                installed = GatedFacts(entered, release),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                history = history,
+            )
+            vm.startUpdate(updateEntry())
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            vm.startUpdate(updateEntry(clone = "bad"))
+            release.countDown()
+            io.submit {}.get(2, TimeUnit.SECONDS)
+            assertEquals("the superseded check stays dead", CloneState.Idle, vm.state)
+            assertTrue(vm.consumeUpdateRejected())
+            assertTrue(history.events.isEmpty())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `a superseded check returns silently`() {
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t3-gen") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val specs = mutableListOf<CloneSpec>()
+            val vm = vm(
+                installed = GatedFacts(entered, release),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                runPipeline = { spec, _, _ ->
+                    specs += spec
+                    CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+                },
+            )
+            vm.startUpdate(updateEntry())
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            vm.startUpdate(updateEntry(clone = "com.foo3"))
+            release.countDown()
+            io.submit {}.get(2, TimeUnit.SECONDS)
+            assertEquals("only the newer tap may run", listOf("com.foo3"), specs.map { it.clonePackage })
+            assertFalse("a superseded check must not toast", vm.consumeUpdateRejected())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `a pick landing first wins over the in flight check`() {
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t3-pick") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val specs = mutableListOf<CloneSpec>()
+            val vm = vm(
+                installed = GatedFacts(entered, release),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                runPipeline = { spec, _, _ ->
+                    specs += spec
+                    CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+                },
+            )
+            vm.startUpdate(updateEntry())
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            vm.chooseInstalled(AppEntry("Other", "com.bar", isSplit = false, versionName = "1.0"))
+            release.countDown()
+            io.submit {}.get(2, TimeUnit.SECONDS)
+            vm.submit("com.bar2", "Other 2", keepOriginalLabel = false)
+            assertEquals("the picked binding must win", "com.bar", specs.single().originalPackage)
+            assertFalse(vm.consumeUpdateRejected())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `a canceled pick leaves a superseded check dead`() {
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t3-cancel") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val specs = mutableListOf<CloneSpec>()
+            val vm = vm(
+                installed = GatedFacts(entered, release),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                runPipeline = { spec, _, _ ->
+                    specs += spec
+                    CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+                },
+            )
+            vm.startUpdate(updateEntry())
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            vm.pickApkFile()
+            vm.cancel()
+            release.countDown()
+            io.submit {}.get(2, TimeUnit.SECONDS)
+            assertEquals(CloneState.Idle, vm.state)
+            assertTrue("no run may start after the cancel", specs.isEmpty())
+            assertFalse(vm.consumeUpdateRejected())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `a failed update run never auto installs the next run`() {
+        var runs = 0
+        val installing = CapturingInstall()
+        val vm = vm(install = installing, installed = UpdateInstalled()) { spec, _, _ ->
+            runs += 1
+            if (runs == 1) throw CloneException(ErrorCode.CORRUPT_ARCHIVE, member = "base.apk")
+            CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+        }
+        vm.startUpdate(updateEntry())
+        assertTrue(vm.state is CloneState.Failed)
+        vm.cancel()
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals("a normal run never auto installs", 0, installing.claims)
+        assertTrue(vm.state is CloneState.Done)
     }
 
     private fun CloneArtifact.outermost(): File = when (this) {

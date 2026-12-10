@@ -1,5 +1,6 @@
 package com.clonetheapp.adapters
 
+import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode.INSUFFICIENT_STORAGE
@@ -280,6 +281,7 @@ private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
     runPipeline = { spec, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
     ioDispatcher = Dispatchers.Unconfined,
     scope = CoroutineScope(Dispatchers.Unconfined),
+    history = CloneHistoryStore(File.createTempFile("clone-history", ".json")),
 )
 
 private fun outerArtifactName(artifact: CloneArtifact): String = when (artifact) {

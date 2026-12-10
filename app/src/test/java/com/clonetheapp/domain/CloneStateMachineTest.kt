@@ -259,6 +259,26 @@ class CloneStateMachineTest {
 
     // --- Fix round 2: outcome-driven install completion only ---
 
+    // --- Task 3: one-touch update entry ---
+
+    @Test fun `update started from idle enters form confirmed with the stored spec`() {
+        val spec = CloneSpec("com.foo", "com.foo2", "Photos 2", false)
+        machine.dispatch(CloneEvent.UpdateStarted(spec))
+        assertEquals(CloneState.FormConfirmed(spec), machine.state)
+    }
+
+    @Test fun `update started outside idle leaves the state unchanged`() {
+        val spec = CloneSpec("com.bar", "com.bar2", null, true)
+        pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 10))
+        val running = machine.state
+        machine.dispatch(CloneEvent.UpdateStarted(spec))
+        assertSame("a running clone must not be replaced by an update", running, machine.state)
+        machine.dispatch(CloneEvent.Succeeded(artifact))
+        val done = machine.state
+        machine.dispatch(CloneEvent.UpdateStarted(spec))
+        assertSame("a done result must not be replaced by an update", done, machine.state)
+    }
+
     @Test fun `install user action ready from null sender install pending before the outcome`() {
         // Transient pre-outcome render: InstallPending(sender=null) exists between
         // InstallRequested and the adapter outcome; the UI must not treat it as final.
