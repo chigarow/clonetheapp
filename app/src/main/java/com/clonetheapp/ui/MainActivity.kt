@@ -1,5 +1,6 @@
 package com.clonetheapp.ui
 
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -16,9 +17,11 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import com.clonetheapp.R
 import com.clonetheapp.adapters.AndroidInstallAdapter
 import com.clonetheapp.adapters.AndroidKeyBackupManager
@@ -45,6 +48,7 @@ import com.clonetheapp.preflight.PreflightProbe
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -109,6 +113,13 @@ class MainActivity : AppCompatActivity() {
 
     private val installRequestCode = 4001
 
+    /** History is Idle-only UI: back returns to Sources and never exits the app there. */
+    private val historyBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            vm.closeHistory()
+        }
+    }
+
     @Suppress("DEPRECATION") // custom non-config retention is the sanctioned plain-field pattern here
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -127,6 +138,7 @@ class MainActivity : AppCompatActivity() {
         // B1: a recreated Activity adopts the live VM (state + running pipeline +
         // pending install survive) and rebinds the Activity-bound seams to itself.
         if (retained != null) retained.rebind(realSaf, output, realRun)
+        onBackPressedDispatcher.addCallback(this, historyBack)
         bindSinks()
         render()
     }
@@ -172,7 +184,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun render() {
         val state = vm.state
-        val screen = screenFor(state)
+        // Task 4: the SINGLE consume point for a rejected update tap; the VM fires
+        // onUpdate on every rejection set, so this toast always renders.
+        if (vm.consumeUpdateRejected()) {
+            Toast.makeText(this, R.string.history_update_rejected, Toast.LENGTH_SHORT).show()
+        }
+        // screenFor FIRST, the history override SECOND: the override must win.
+        var screen = screenFor(state)
+        val historyShown = vm.shouldShowHistory(vm.state)
+        if (historyShown) screen = R.layout.screen_history
+        historyBack.isEnabled = historyShown
         if (screen != currentScreen) {
             // FIX 4: any screen change drops the form binding, so re-picking the same
             // source (or an installed set that changed in between) rebinds suggestions.
@@ -184,6 +205,7 @@ class MainActivity : AppCompatActivity() {
         when (screen) {
             R.layout.screen_sources -> Unit
             R.layout.screen_form -> renderForm(state)
+            R.layout.screen_history -> renderHistory(state)
             else -> renderResult(state)
         }
         if (vm.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -224,12 +246,20 @@ class MainActivity : AppCompatActivity() {
             R.layout.screen_sources -> {
                 findViewById<Button>(R.id.btn_pick_file).setOnClickListener { vm.pickApkFile() }
                 findViewById<Button>(R.id.btn_choose_app).setOnClickListener { showInstalledApps() }
+                findViewById<Button>(R.id.btn_history).setOnClickListener {
+                    vm.showHistory = true
+                    vm.loadHistory()
+                }
                 findViewById<View>(R.id.btn_overflow).setOnClickListener { anchor -> showOverflow(anchor) }
             }
             R.layout.screen_form -> {
                 findViewById<Button>(R.id.btn_confirm).setOnClickListener { confirmForm() }
                 findViewById<Button>(R.id.btn_cancel).setOnClickListener { vm.cancel() }
                 findViewById<Button>(R.id.btn_cancel_run).setOnClickListener { vm.cancel() }
+            }
+            R.layout.screen_history -> {
+                findViewById<Button>(R.id.btn_history_back).setOnClickListener { vm.closeHistory() }
+                findViewById<Button>(R.id.btn_history_clear).setOnClickListener { confirmClearHistory() }
             }
             else -> {
                 findViewById<Button>(R.id.btn_install).setOnClickListener { vm.install() }
@@ -268,6 +298,28 @@ class MainActivity : AppCompatActivity() {
             }
             else -> Unit
         }
+    }
+
+    /** Renders ONLY the VM rows; it NEVER calls loadHistory (that would recurse). */
+    private fun renderHistory(state: CloneState) {
+        val rows = vm.historyRows
+        val list = findViewById<ListView>(R.id.list_history)
+        val adapter = list.adapter as? HistoryAdapter ?: HistoryAdapter(this) { entry ->
+            vm.closeHistory()
+            vm.startUpdate(entry)
+        }.also { list.adapter = it }
+        adapter.submit(rows)
+        list.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.txt_history_empty).visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun confirmClearHistory() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.history_clear_confirm)
+            .setMessage(R.string.history_clear_confirm_message)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.history_clear_action) { _, _ -> vm.clearHistory() }
+            .show()
     }
 
     private fun bindProgress(pct: Int, stage: String) {

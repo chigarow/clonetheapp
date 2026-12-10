@@ -11,6 +11,7 @@ import com.clonetheapp.adapters.InstallIntent
 import com.clonetheapp.adapters.InstallOutcome
 import com.clonetheapp.adapters.InstallReconciler
 import com.clonetheapp.adapters.InstalledAppsAdapter
+import com.clonetheapp.adapters.InstalledPackageFacts
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.SafAdapter
 import com.clonetheapp.adapters.artifactInstallFacts
@@ -303,17 +304,95 @@ class CloneViewModel(
         onUpdate?.invoke()
     }
 
+    private var showHistoryFlag = false
+
+    /** Retained history-screen flag; the setter re-renders (pure VM state, no Activity). */
+    var showHistory: Boolean
+        get() = showHistoryFlag
+        set(value) {
+            showHistoryFlag = value
+            onUpdate?.invoke()
+        }
+
+    /** The last completed history load; renderHistory draws ONLY this and never triggers a load. */
+    var historyRows: List<HistoryRowModel> = emptyList()
+        private set
+
+    /** Bumped on main by EVERY load and clear, so an in-flight load lands dead. */
+    private var historyLoadGen = 0L
+
+    fun shouldShowHistory(state: CloneState): Boolean = showHistory && state is CloneState.Idle
+
+    fun closeHistory() {
+        showHistory = false
+    }
+
+    /**
+     * Reloads rows through the ONE chained writer: the store read and the LIVE
+     * per-package `packageFacts` reads run on IO, each guarded so a PM throw means
+     * absent/null (one safe row per entry), and the main hop re-checks the load
+     * generation before storing rows.
+     */
+    fun loadHistory() {
+        historyLoadGen += 1
+        val gen = historyLoadGen
+        launchHistoryWrite {
+            val entries = history.list()
+            val sourceFacts = LinkedHashMap<String, InstalledPackageFacts?>()
+            val cloneFacts = LinkedHashMap<String, InstalledPackageFacts?>()
+            for (entry in entries) {
+                if (!sourceFacts.containsKey(entry.originalPackage)) {
+                    sourceFacts[entry.originalPackage] =
+                        runCatching { installedApps.packageFacts(entry.originalPackage) }.getOrNull()
+                }
+                if (!cloneFacts.containsKey(entry.clonePackage)) {
+                    cloneFacts[entry.clonePackage] =
+                        runCatching { installedApps.packageFacts(entry.clonePackage) }.getOrNull()
+                }
+            }
+            val rows = buildRows(
+                entries = entries,
+                sourceInstalled = sourceFacts.filterValues { it != null }.keys,
+                sourceVersionOf = { pkg -> sourceFacts[pkg]?.versionCode },
+                cloneInstalled = cloneFacts.filterValues { it != null }.keys,
+                cloneVersionOf = { pkg -> cloneFacts[pkg]?.versionCode },
+            )
+            scope.launch {
+                if (disposed || historyLoadGen != gen) return@launch
+                historyRows = rows
+                onUpdate?.invoke()
+            }
+        }
+    }
+
+    /**
+     * Clears through the chained writer, then issues the reload as a MAIN POST
+     * after the clear job completes (never from inside the clear block: that
+     * would self-join the writer and let a queued upsert resurrect an entry).
+     */
+    fun clearHistory() {
+        historyLoadGen += 1
+        val clearJob = launchHistoryWrite { history.clear() }
+        scope.launch {
+            clearJob.join()
+            if (disposed) return@launch
+            loadHistory()
+        }
+    }
+
     /**
      * ONE chained history writer: the tail is captured on the CALLING thread
      * BEFORE launch. Reading the field inside the coroutine would join itself
      * (the assignment lands before the body runs) and stall every later write.
      */
-    private fun launchHistoryWrite(block: suspend () -> Unit) {
+    private fun launchHistoryWrite(block: suspend () -> Unit): Job {
         val prior = historyWriteJob
-        historyWriteJob = scope.launch(ioDispatcher) {
+        val job = scope.launch(ioDispatcher) {
             prior?.join()
             runCatching { block() }
         }
+        historyWriteJob = job
+        return job
     }
 
     fun cancel() {
@@ -519,6 +598,9 @@ class CloneViewModel(
         if (event is CloneEvent.Succeeded || event is CloneEvent.InstallCompleted) storageError = null
         machine.dispatch(event)
         val current = machine.state
+        // A dispatched state that leaves Idle hides History (the flag is Idle-only UI).
+        // The backing field is set directly: dispatch ends with its own onUpdate.
+        if (before is CloneState.Idle && current !is CloneState.Idle) showHistoryFlag = false
         // Read AND null: a stale outcome can never write a later install episode.
         val outcome = installOutcome
         installOutcome = null

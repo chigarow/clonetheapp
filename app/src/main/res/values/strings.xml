@@ -83,4 +83,21 @@
     <string name="storage_folder_revoked_hint">Access to the chosen clone storage folder was revoked. Local clones were saved; choose the folder again to keep mirroring there.</string>
     <string name="choose_again">Choose again</string>
     <string name="stage_cloning">Cloning</string>
+    <string name="nav_history">History</string>
+    <string name="history_empty">No clones yet.</string>
+    <string name="action_update">Update</string>
+    <string name="history_clear">Clear history</string>
+    <string name="history_clear_confirm">Clear history?</string>
+    <string name="history_clear_confirm_message">This removes all clone history entries. Installed clones stay on the device.</string>
+    <string name="history_clear_action">Clear</string>
+    <string name="history_back">Back</string>
+    <string name="history_subtitle">%1$s · %2$s</string>
+    <string name="history_subtitle_version"> · v%1$d</string>
+    <string name="history_status_up_to_date">Up to date</string>
+    <string name="history_status_not_installed">Clone not installed</string>
+    <string name="history_status_source_missing">Source app not installed</string>
+    <string name="history_status_not_updatable">Cannot check for updates</string>
+    <string name="history_install_pending">install pending</string>
+    <string name="history_install_failed">install failed</string>
+    <string name="history_update_rejected">Cannot update: the source app is not installed.</string>
 </resources>

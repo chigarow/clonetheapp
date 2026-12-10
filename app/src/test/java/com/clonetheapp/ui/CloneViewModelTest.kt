@@ -4,6 +4,7 @@ import com.clonetheapp.adapters.AppEntry
 import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.ExpectedInstallFacts
 import com.clonetheapp.adapters.HistoryEntry
+import com.clonetheapp.adapters.HistoryStatus
 import com.clonetheapp.adapters.HistoryStore
 import com.clonetheapp.adapters.ExportOutcome
 import com.clonetheapp.adapters.InstallAdapter
@@ -1827,6 +1828,169 @@ class CloneViewModelTest {
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         assertEquals("a normal run never auto installs", 0, installing.claims)
         assertTrue(vm.state is CloneState.Done)
+    }
+
+    // --- Task 4: history screen VM API + live row build ---
+
+    private class ListingHistory(
+        var entries: List<HistoryEntry>,
+        private val afterClear: List<HistoryEntry> = emptyList(),
+    ) : HistoryStore {
+        @Volatile var clears = 0
+        override fun list(): List<HistoryEntry> = entries
+        override fun upsert(e: HistoryEntry) {
+            entries = entries.filterNot { it.clonePackage == e.clonePackage } + e
+        }
+        override fun markInstall(clonePackage: String, status: String) = Unit
+        override fun remove(clonePackage: String) {
+            entries = entries.filterNot { it.clonePackage == clonePackage }
+        }
+        override fun clear() {
+            clears += 1
+            entries = afterClear
+        }
+    }
+
+    /** Version-only facts; any listInstalled() call proves the rows path cheated. */
+    private class VersionedInstalled(private val versions: Map<String, Long>) : InstalledAppsAdapter {
+        override fun listInstalled(): List<AppEntry> = error("history rows must never use listInstalled")
+        override fun packageFacts(packageName: String): InstalledPackageFacts? =
+            versions[packageName]?.let { InstalledPackageFacts(it, "aa") }
+    }
+
+    private class ThrowingPm : InstalledAppsAdapter {
+        override fun listInstalled(): List<AppEntry> = error("history rows must never use listInstalled")
+        override fun packageFacts(packageName: String): InstalledPackageFacts? =
+            throw IllegalStateException("PackageManager died")
+    }
+
+    /** Parks the FIRST packageFacts call so a stale load can be superseded. */
+    private class GatedVersions(
+        private val entered: CountDownLatch,
+        private val gate: CountDownLatch,
+        private val versions: Map<String, Long>,
+    ) : InstalledAppsAdapter {
+        private var calls = 0
+        override fun listInstalled(): List<AppEntry> = error("history rows must never use listInstalled")
+        override fun packageFacts(packageName: String): InstalledPackageFacts? {
+            synchronized(this) {
+                calls += 1
+                if (calls == 1) {
+                    entered.countDown()
+                    gate.await(2, TimeUnit.SECONDS)
+                }
+            }
+            return versions[packageName]?.let { InstalledPackageFacts(it, "aa") }
+        }
+    }
+
+    @Test fun `history is shown only from idle`() {
+        val vm = vm()
+        assertFalse(vm.shouldShowHistory(CloneState.Idle))
+        var updates = 0
+        vm.onUpdate = { updates++ }
+        vm.showHistory = true
+        assertEquals("the setter must re-render", 1, updates)
+        assertTrue(vm.shouldShowHistory(CloneState.Idle))
+        assertFalse(vm.shouldShowHistory(CloneState.SourceReady(summary, "com.foo2", "Photos 2")))
+    }
+
+    @Test fun `a throwing package manager still yields one row per entry`() {
+        val history = ListingHistory(
+            listOf(
+                updateEntry(),
+                updateEntry(clone = "com.foo3", original = "com.foo4", kind = "file"),
+            ),
+        )
+        val vm = vm(installed = ThrowingPm(), history = history)
+        vm.loadHistory()
+        assertEquals("no entry may vanish on a PM throw", 2, vm.historyRows.size)
+        assertEquals(HistoryStatus.NotInstalled, vm.historyRows[0].status)
+        assertEquals(HistoryStatus.NotUpdatable, vm.historyRows[1].status)
+    }
+
+    @Test fun `history rows refresh on every load`() {
+        val versions = hashMapOf("com.foo" to 7L, "com.foo2" to 7L)
+        val vm = vm(installed = VersionedInstalled(versions), history = ListingHistory(listOf(updateEntry())))
+        vm.loadHistory()
+        assertEquals(HistoryStatus.UpToDate, vm.historyRows.single().status)
+        versions["com.foo"] = 9L
+        vm.loadHistory()
+        assertEquals("every open re-reads the live versions", HistoryStatus.UpdateAvailable, vm.historyRows.single().status)
+    }
+
+    @Test fun `show history clears when the state leaves idle`() {
+        val vm = vm()
+        vm.showHistory = true
+        vm.pickSource()
+        assertTrue(vm.state is CloneState.SourceReady)
+        assertFalse("leaving Idle must drop the history flag", vm.showHistory)
+    }
+
+    @Test fun `a stale load never renders after a newer load`() {
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t4-load-gen") }
+        try {
+            val entered = CountDownLatch(1)
+            val gate = CountDownLatch(1)
+            val first = updateEntry()
+            val second = updateEntry(clone = "com.foo5", original = "com.foo6")
+            val history = object : HistoryStore {
+                private var lists = 0
+                override fun list(): List<HistoryEntry> {
+                    lists += 1
+                    return if (lists == 1) listOf(first) else listOf(second)
+                }
+                override fun upsert(e: HistoryEntry) = Unit
+                override fun markInstall(clonePackage: String, status: String) = Unit
+                override fun remove(clonePackage: String) = Unit
+                override fun clear() = Unit
+            }
+            val vm = vm(
+                installed = GatedVersions(entered, gate, mapOf("com.foo" to 9L, "com.foo2" to 7L)),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                history = history,
+            )
+            val renders = java.util.concurrent.atomic.AtomicInteger()
+            vm.onUpdate = { renders.incrementAndGet() }
+            vm.loadHistory()
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            vm.loadHistory()
+            gate.countDown()
+            awaitTrue(2_000) { vm.historyRows.singleOrNull()?.entry?.clonePackage == "com.foo5" }
+            assertEquals("the superseded load must not render", 1, renders.get())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
+    @Test fun `a clear drops an in flight load and reloads once`() {
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t4-clear-gen") }
+        try {
+            val entered = CountDownLatch(1)
+            val gate = CountDownLatch(1)
+            val after = updateEntry(clone = "com.foo7", original = "com.foo8")
+            val history = ListingHistory(listOf(updateEntry()), afterClear = listOf(after))
+            val vm = vm(
+                installed = GatedVersions(
+                    entered,
+                    gate,
+                    mapOf("com.foo" to 9L, "com.foo2" to 7L, "com.foo8" to 1L),
+                ),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                history = history,
+            )
+            val renders = java.util.concurrent.atomic.AtomicInteger()
+            vm.onUpdate = { renders.incrementAndGet() }
+            vm.loadHistory()
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            vm.clearHistory()
+            gate.countDown()
+            awaitTrue(2_000) { vm.historyRows.singleOrNull()?.entry?.clonePackage == "com.foo7" }
+            assertEquals("clear must run once", 1, history.clears)
+            assertEquals("the stale load must not render", 1, renders.get())
+        } finally {
+            io.shutdownNow()
+        }
     }
 
     private fun CloneArtifact.outermost(): File = when (this) {
