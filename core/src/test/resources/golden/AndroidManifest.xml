@@ -3,6 +3,12 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
     <application android:label="Clône 🌍" android:debuggable="false">
         <activity android:name=".MainActivity" android:exported="true" />
+        <activity android:name=".LauncherActivity" android:label="Old Launcher" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <service android:name=".SyncService" android:exported="false" />
         <provider android:name=".DataProvider" android:authorities="com.clonetheapp.golden.data" android:exported="false" />
     </application>

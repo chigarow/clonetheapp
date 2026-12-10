@@ -229,6 +229,8 @@ class ClonePipelineTest {
         assertEquals("Golden Clone", attr(doc, "application", "label"))
         assertEquals("com.clonetheapp.golden.MainActivity", attr(doc, "activity", "name"))
         assertEquals("com.clonetheapp.golden.clone.data", attr(doc, "provider", "authorities"))
+        val launcher = doc.elements.single { e -> doc.stringPool[e.name] == "activity" && e.attributes.any { doc.stringPool[it.name] == "label" } }
+        assertEquals("Golden Clone", doc.stringPool[launcher.attributes.single { doc.stringPool[it.name] == "label" }.value.data])
         assertTrue("output must verify", signer.verify(single.file).schemes.contains(2))
         assertAligned(single.file)
     }

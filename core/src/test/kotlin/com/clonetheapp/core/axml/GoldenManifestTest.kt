@@ -12,7 +12,9 @@ class GoldenManifestTest {
         val bytes = golden()
         val doc = AxmlDocument.parse(bytes)
         assertEquals("com.clonetheapp.golden", doc.packageName)
-        assertEquals(6, doc.elements.size)
+        val tags = doc.elements.groupingBy { doc.stringPool[it.name] }.eachCount()
+        assertEquals(mapOf("manifest" to 1, "uses-sdk" to 1, "application" to 1, "activity" to 2,
+            "intent-filter" to 1, "action" to 1, "category" to 1, "service" to 1, "provider" to 1), tags)
         val app = doc.elements.single { doc.stringPool[it.name] == "application" }
         val label = app.attributes.single { doc.stringPool[it.name] == "label" }
         assertEquals("Clône 🌍", doc.stringPool[label.value.data])

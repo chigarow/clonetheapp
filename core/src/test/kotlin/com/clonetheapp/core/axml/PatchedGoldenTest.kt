@@ -23,13 +23,18 @@ class PatchedGoldenTest {
             val dump = Aapt2DumpOracle.dump(apk)
             val doc = ZipFile(apk).use { AxmlDocument.parse(it.getInputStream(it.getEntry("AndroidManifest.xml")).readBytes()) }
             assertEquals(new, doc.packageName)
-            val edits = listOf("package" to new, "label" to label, "name" to "$old.MainActivity", "name" to "$old.SyncService",
+            val collected = listOf("package" to new, "label" to label, "name" to "$old.MainActivity",
+                "label" to label, "name" to "$old.LauncherActivity", "name" to "android.intent.action.MAIN",
+                "name" to "android.intent.category.LAUNCHER", "name" to "$old.SyncService",
                 "name" to "$old.DataProvider", "authorities" to "$new.data")
             val actual = doc.elements.flatMap { e -> e.attributes.filter { a ->
                 val n = doc.stringPool[a.name]; n in setOf("package", "label", "name", "authorities")
             }.map { doc.stringPool[it.name] to doc.stringPool[it.value.data] } }
-            assertEquals(edits, actual)
-            edits.forEach { (attribute, value) ->
+            assertEquals(collected, actual)
+            val changed = listOf("package" to new, "label" to label, "name" to "$old.MainActivity",
+                "name" to "$old.LauncherActivity", "label" to label, "name" to "$old.SyncService",
+                "name" to "$old.DataProvider", "authorities" to "$new.data")
+            changed.forEach { (attribute, value) ->
                 assertTrue(expected.readText().contains("\"$value\""))
                 if (dump.isNotEmpty()) assertTrue("aapt2 missing $attribute=$value", dump.lineSequence().any { it.contains(attribute) && it.contains("\"$value\"") })
             }
@@ -54,7 +59,7 @@ class PatchedGoldenTest {
                     out.closeEntry()
                 }
             } }
-            records.add("""{"apk":"$name","edits":[{"element":"manifest","attribute":"package","before":"$old","after":"$new"},{"element":"application","attribute":"android:label","before":${if (insert) "null" else "\"Clône 🌍\""},"after":"$label"},{"element":"activity","attribute":"android:name","before":".MainActivity","after":"$old.MainActivity"},{"element":"service","attribute":"android:name","before":".SyncService","after":"$old.SyncService"},{"element":"provider","attribute":"android:name","before":".DataProvider","after":"$old.DataProvider"},{"element":"provider","attribute":"android:authorities","before":"$old.data","after":"$new.data"}]}""")
+            records.add("""{"apk":"$name","edits":[{"element":"manifest","attribute":"package","before":"$old","after":"$new"},{"element":"application","attribute":"android:label","before":${if (insert) "null" else "\"Clône 🌍\""},"after":"$label"},{"element":"activity","attribute":"android:name","before":".MainActivity","after":"$old.MainActivity"},{"element":"activity","attribute":"android:name","before":".LauncherActivity","after":"$old.LauncherActivity"},{"element":"activity","attribute":"android:label","before":"Old Launcher","after":"$label"},{"element":"service","attribute":"android:name","before":".SyncService","after":"$old.SyncService"},{"element":"provider","attribute":"android:name","before":".DataProvider","after":"$old.DataProvider"},{"element":"provider","attribute":"android:authorities","before":"$old.data","after":"$new.data"}]}""")
         }
         File(output, "expected-edits.json").writeText("{\"artifacts\":[${records.joinToString(",")}]}\n")
     }

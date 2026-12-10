@@ -5,6 +5,8 @@ import com.clonetheapp.core.error.ErrorCode
 
 object ManifestPatcher {
     private const val ANDROID = "http://schemas.android.com/apk/res/android"
+    private const val MAIN = "android.intent.action.MAIN"
+    private const val LAUNCHER = "android.intent.category.LAUNCHER"
     private val classes = mapOf(
         "application" to setOf("name", "backupAgent", "manageSpaceActivity", "appComponentFactory", "zygotePreloadName"),
         "activity" to setOf("name", "parentActivityName"),
@@ -39,6 +41,17 @@ object ManifestPatcher {
             return pool[a.value.data]
         }
         fun android(a: AxmlAttribute) = a.namespace != -1 && pool[a.namespace] == ANDROID
+        // Launcher-entry label override looks only at literal names: a resource reference is
+        // not a launcher marker, and it is never an error here (the entry just stays untouched).
+        fun nameOf(e: StartElement): String? {
+            val a = e.attributes.firstOrNull { android(it) && pool[it.name] == "name" } ?: return null
+            return if (a.value.type == 3 && !styled(a.value.data) && !styled(a.rawValue)) pool[a.value.data] else null
+        }
+        fun launcherEntry(e: StartElement) = e.childNodes.any { f ->
+            f.namespace == -1 && pool[f.name] == "intent-filter" &&
+                f.childNodes.any { pool[it.name] == "action" && nameOf(it) == MAIN } &&
+                f.childNodes.any { pool[it.name] == "category" && nameOf(it) == LAUNCHER }
+        }
         val base = root.attributes.none { it.namespace == -1 && pool[it.name] == "split" }
         root.attributes.firstOrNull { android(it) && pool[it.name] == "sharedUserId" }?.let {
             fail(ErrorCode.SHARED_USER_ID_UNSUPPORTED, "manifest/sharedUserId value ${describe(it)} is unsupported")
@@ -90,10 +103,12 @@ object ManifestPatcher {
                     }
                 }
             }
-            if (tag == "application" && base && !plan.keepOriginalLabel && plan.labelLiteral != null) {
+            val labelTarget = (base && !plan.keepOriginalLabel && plan.labelLiteral != null) &&
+                (tag == "application" || (tag in setOf("activity", "activity-alias") && launcherEntry(e)))
+            if (labelTarget) {
                 val label = e.attributes.firstOrNull { android(it) && pool[it.name] == "label" }
                 if (label != null) doc.setString(label, plan.labelLiteral)
-                else doc.addAttribute(e, AxmlAttribute(pool.intern(ANDROID), doc.ensureResourceId("label", 0x01010001),
+                else if (tag == "application") doc.addAttribute(e, AxmlAttribute(pool.intern(ANDROID), doc.ensureResourceId("label", 0x01010001),
                     value = TypedValue(3, pool.intern(plan.labelLiteral))))
             }
         }

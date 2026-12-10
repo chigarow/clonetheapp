@@ -125,6 +125,77 @@ class ManifestPatcherTest {
         }
     }
 
+    @Test fun launcherEntryLabelFollowsOverride() {
+        val d = doc(); launcher(d)
+        val out = patch(d, plan("X 2")); val act = out.elements.single { out.stringPool[it.name] == "activity" }
+        assertEquals("X 2", value(out, app(out), "label"))
+        val label = act.attributes.single { out.stringPool[it.name] == "label" }
+        assertEquals(3, label.value.type); assertEquals("X 2", out.stringPool[label.value.data])
+    }
+
+    @Test fun launcherEntryWithoutLabelStaysAbsent() {
+        val d = doc(); launcher(d, label = null)
+        val out = patch(d, plan("X 2"))
+        assertEquals("X 2", value(out, app(out), "label"))
+        assertFalse(out.elements.single { out.stringPool[it.name] == "activity" }.attributes.any { out.stringPool[it.name] == "label" })
+    }
+
+    @Test fun nonLauncherActivitiesKeepTheirLabels() {
+        for (split in listOf(false, true)) {
+            val d = doc()
+            val e = element(d, "activity", "Old")
+            if (split) { filter(d, e, listOf(MAIN), emptyList()); filter(d, e, emptyList(), listOf(LAUNCHER)) }
+            val out = patch(d, plan("X"))
+            assertEquals("Old", value(out, out.elements.single { out.stringPool[it.name] == "activity" }, "label"))
+            assertEquals("X", value(out, app(out), "label"))
+        }
+    }
+
+    @Test fun keepOriginalLabelLeavesLauncherEntryAlone() {
+        val d = doc(); launcher(d)
+        val out = patch(d, plan("X", keep = true))
+        assertEquals("shared", value(out, app(out), "label"))
+        assertEquals("Old", value(out, out.elements.single { out.stringPool[it.name] == "activity" }, "label"))
+    }
+
+    @Test fun nonBaseMemberLauncherEntryUntouched() {
+        val d = doc(); add(d, d.elements.first(), "split", "feature", false); launcher(d)
+        val out = patch(d, plan("X"))
+        assertEquals("shared", value(out, app(out), "label"))
+        assertEquals("Old", value(out, out.elements.single { out.stringPool[it.name] == "activity" }, "label"))
+    }
+
+    @Test fun launcherAliasLabelFollowsOverride() {
+        val d = doc(); launcher(d, tag = "activity-alias")
+        val out = patch(d, plan("X"))
+        assertEquals("X", value(out, out.elements.single { out.stringPool[it.name] == "activity-alias" }, "label"))
+    }
+
+    @Test fun nonLiteralLauncherNamesAreNotRewritten() {
+        for (tag in listOf("action", "category")) {
+            val d = doc(); launcher(d)
+            val node = d.elements.single { d.stringPool[it.name] == tag }
+            node.attributes.single { d.stringPool[it.name] == "name" }.value = TypedValue(1, 0x7f010000)
+            val out = patch(d, plan("X"))
+            assertEquals("X", value(out, app(out), "label"))
+            assertEquals("Old", value(out, out.elements.single { out.stringPool[it.name] == "activity" }, "label"))
+        }
+    }
+
+    private fun element(d: AxmlDocument, tag: String, label: String?): StartElement {
+        val e = d.addElement(app(d), tag)
+        add(d, e, "name", ".Launch")
+        if (label != null) add(d, e, "label", label)
+        return e
+    }
+    private fun filter(d: AxmlDocument, e: StartElement, actions: List<String>, categories: List<String>) {
+        val f = d.addElement(e, "intent-filter")
+        actions.forEach { add(d, d.addElement(f, "action"), "name", it) }
+        categories.forEach { add(d, d.addElement(f, "category"), "name", it) }
+    }
+    private fun launcher(d: AxmlDocument, tag: String = "activity", label: String? = "Old") =
+        element(d, tag, label).also { filter(d, it, listOf(MAIN), listOf(LAUNCHER)) }
+
     @Test fun baseOnlyLabelAndAllowlistIsolation() {
         for (split in listOf(null, "feature", "config.en")) {
             val d = doc(); if (split != null) add(d, d.elements.first(), "split", split, false)
@@ -150,5 +221,9 @@ class ManifestPatcherTest {
         }
         return chunk(3, 8, d.chunks.fold(byteArrayOf()) { a, c -> a + if (c is StringPool) styled else c.encode() })
     }
-    companion object { const val ANDROID = "http://schemas.android.com/apk/res/android" }
+    companion object {
+        const val ANDROID = "http://schemas.android.com/apk/res/android"
+        const val MAIN = "android.intent.action.MAIN"
+        const val LAUNCHER = "android.intent.category.LAUNCHER"
+    }
 }

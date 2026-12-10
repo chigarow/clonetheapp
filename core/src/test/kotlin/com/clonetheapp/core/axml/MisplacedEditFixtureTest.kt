@@ -24,7 +24,7 @@ class MisplacedEditFixtureTest {
             ManifestPatcher.patch(goldenManifest, RewritePlan(old, new, mapOf("$old.data" to "$new.data"), emptyMap(), "Golden Clone"), "golden.apk"))
         val pool = patched.stringPool
         val app = patched.elements.single { pool[it.name] == "application" }
-        val activity = patched.elements.single { pool[it.name] == "activity" }
+        val activity = patched.elements.first { pool[it.name] == "activity" }
         val label = app.attributes.single { pool[it.name] == "label" }
         patched.removeAttribute(app, label)
         patched.addAttribute(activity, label)
@@ -38,7 +38,7 @@ class MisplacedEditFixtureTest {
         } }
         val again = AxmlDocument.parse(misplaced)
         val pool2 = again.stringPool
-        val moved = again.elements.single { pool2[it.name] == "activity" }
+        val moved = again.elements.first { pool2[it.name] == "activity" }
             .attributes.single { pool2[it.name] == "label" }
         assertEquals("Golden Clone", pool2[moved.value.data])
         assertTrue("application must have no label",
