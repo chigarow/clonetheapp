@@ -20,7 +20,9 @@ import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.container.MemberFacts
 import com.clonetheapp.core.pipeline.CloneSpec
+import com.clonetheapp.domain.CloneEvent
 import com.clonetheapp.domain.CloneState
+import com.clonetheapp.domain.CloneStateMachine
 import com.clonetheapp.domain.SourceSummary
 import com.clonetheapp.preflight.InstallPreflight
 import com.clonetheapp.preflight.PreflightInstallAdapter
@@ -98,6 +100,7 @@ class CloneViewModelTest {
     private val expectedFacts: (CloneArtifact) -> ExpectedInstallFacts? = { ExpectedInstallFacts(7, "aa") }
 
     private fun vm(
+        machine: CloneStateMachine = CloneStateMachine(),
         saf: SafAdapter = FakeSaf(),
         install: InstallAdapter = FakeInstall(),
         output: OutputStore = fakeOutput,
@@ -108,6 +111,7 @@ class CloneViewModelTest {
         history: HistoryStore = CloneHistoryStore(File.createTempFile("clone-history", ".json")),
         runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
+        machine = machine,
         saf = saf,
         installedApps = installed,
         installAdapter = install,
@@ -1708,6 +1712,39 @@ class CloneViewModelTest {
         assertTrue(history.events.isEmpty())
     }
 
+    @Test fun `a non idle tap does not cancel an in flight check`() {
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t3-nonidle") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val specs = mutableListOf<CloneSpec>()
+            val machine = CloneStateMachine()
+            val vm = vm(
+                machine = machine,
+                installed = GatedFacts(entered, release),
+                ioDispatcher = io.asCoroutineDispatcher(),
+                runPipeline = { spec, _, _ ->
+                    specs += spec
+                    CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
+                },
+            )
+            vm.startUpdate(updateEntry())
+            assertTrue("the update check must park", entered.await(2, TimeUnit.SECONDS))
+            // Flip off Idle without touching updateCheckGen, then tap Update: the
+            // rejected non-Idle tap must NOT bump the parked check's generation.
+            machine.dispatch(CloneEvent.FilePicked(SourceSummary("com.bar", "Bar", resolvedLabel = "Bar")))
+            assertTrue(vm.state is CloneState.SourceReady)
+            vm.startUpdate(updateEntry())
+            machine.dispatch(CloneEvent.Canceled)
+            release.countDown()
+            io.submit {}.get(2, TimeUnit.SECONDS)
+            assertEquals("the parked check still lands", listOf("com.foo"), specs.map { it.originalPackage })
+            assertFalse(vm.consumeUpdateRejected())
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
     @Test fun `a rejected tap kills an in flight check`() {
         val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t3-super") }
         try {
@@ -1957,7 +1994,9 @@ class CloneViewModelTest {
             vm.loadHistory()
             gate.countDown()
             awaitTrue(2_000) { vm.historyRows.singleOrNull()?.entry?.clonePackage == "com.foo5" }
-            assertEquals("the superseded load must not render", 1, renders.get())
+            // Two entry renders (loading on) + the one final render of the accepted
+            // load; the superseded load's final hop contributes nothing.
+            assertEquals("the superseded load must not render", 3, renders.get())
         } finally {
             io.shutdownNow()
         }
@@ -1987,7 +2026,9 @@ class CloneViewModelTest {
             gate.countDown()
             awaitTrue(2_000) { vm.historyRows.singleOrNull()?.entry?.clonePackage == "com.foo7" }
             assertEquals("clear must run once", 1, history.clears)
-            assertEquals("the stale load must not render", 1, renders.get())
+            // Load entry + reload entry (loading on) + the accepted reload's final
+            // render; the stale load's final hop contributes nothing.
+            assertEquals("the stale load must not render", 3, renders.get())
         } finally {
             io.shutdownNow()
         }

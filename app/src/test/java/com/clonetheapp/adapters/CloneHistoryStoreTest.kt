@@ -102,7 +102,7 @@ class CloneHistoryStoreTest {
     }
 
     @Test
-    fun `existing key keeps pending and installed lastInstall`() {
+    fun `existing key keeps pending but resets installed to the incoming value`() {
         val store = CloneHistoryStore(file)
         store.upsert(entry("pending", lastInstall = "pending"))
         store.upsert(entry("installed", lastInstall = "installed"))
@@ -111,8 +111,8 @@ class CloneHistoryStoreTest {
         store.upsert(entry("installed", updated = 3, lastInstall = "none"))
 
         val byKey = store.list().associateBy { it.clonePackage }
-        assertEquals("pending", byKey.getValue("pending").lastInstall)
-        assertEquals("installed", byKey.getValue("installed").lastInstall)
+        assertEquals("an in-flight episode survives", "pending", byKey.getValue("pending").lastInstall)
+        assertEquals("a stale terminal outcome resets", "none", byKey.getValue("installed").lastInstall)
     }
 
     @Test
@@ -240,9 +240,10 @@ class CloneHistoryStoreTest {
     @Test
     fun `first write sweeps stale clone-history temp files`() {
         dir.mkdirs()
-        val staleA = File(dir, "clone-history-111.tmp").apply { writeText("x") }
-        val staleB = File(dir, "clone-history-222.tmp").apply { writeText("x") }
-        val unrelated = File(dir, "keep.tmp").apply { writeText("x") }
+        val old = System.currentTimeMillis() - 11 * 60_000
+        val staleA = File(dir, "clone-history-111.tmp").apply { writeText("x"); setLastModified(old) }
+        val staleB = File(dir, "clone-history-222.tmp").apply { writeText("x"); setLastModified(old) }
+        val unrelated = File(dir, "keep.tmp").apply { writeText("x"); setLastModified(old) }
 
         CloneHistoryStore(file).upsert(entry("a"))
 
@@ -253,5 +254,47 @@ class CloneHistoryStoreTest {
             "no temp files survive a completed write",
             dir.listFiles().orEmpty().none { it.name.startsWith("clone-history-") && it.name.endsWith(".tmp") },
         )
+    }
+
+    @Test
+    fun `first write keeps a fresh in-flight temp`() {
+        dir.mkdirs()
+        val fresh = File(dir, "clone-history-fresh.tmp").apply { writeText("x") }
+        val stale = File(dir, "clone-history-old.tmp").apply {
+            writeText("x")
+            setLastModified(System.currentTimeMillis() - 11 * 60_000)
+        }
+
+        CloneHistoryStore(file).upsert(entry("a"))
+
+        assertTrue("a fresh temp may belong to another instance's in-flight write", fresh.exists())
+        assertFalse(stale.exists())
+    }
+
+    @Test
+    fun `a malformed record is skipped and the valid records survive`() {
+        val store = CloneHistoryStore(file)
+        store.upsert(entry("a", label = "Keep"))
+        val valid = file.readText()
+        file.writeText(valid.dropLast(1) + """,{"clonePackage":null}]""")
+
+        assertEquals(listOf("a"), store.list().map { it.clonePackage })
+        store.upsert(entry("b", updated = 2))
+        assertEquals(listOf("b", "a"), CloneHistoryStore(file).list().map { it.clonePackage })
+    }
+
+    @Test
+    fun `raw control characters make only that record malformed`() {
+        for (control in listOf('\n', '\u0000')) {
+            file.delete()
+            val store = CloneHistoryStore(file)
+            store.upsert(entry("a"))
+            val good = file.readText().removeSurrounding("[", "]")
+            val bad = good.replace("\"clonePackage\":\"a\"", "\"clonePackage\":\"b\"")
+                .replace("\"Original\"", "\"Ori${control}ginal\"")
+            file.writeText("[$good,$bad]")
+
+            assertEquals("control $control", listOf("a"), store.list().map { it.clonePackage })
+        }
     }
 }

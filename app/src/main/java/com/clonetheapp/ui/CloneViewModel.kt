@@ -136,6 +136,18 @@ class CloneViewModel(
     /** The tail of the history write chain; captures keep submission order end to end. */
     @Volatile private var historyWriteJob: Job? = null
 
+    /** Serializes the history-write tail capture/assign against non-main callers. */
+    private val historyWriteLock = Any()
+
+    /** Run context captured on main at RUN START; recordSucceeded reads only this snapshot. */
+    private var runContext: RunContext? = null
+
+    private data class RunContext(
+        val spec: CloneSpec,
+        val binding: CloneSourceBinding?,
+        val source: SourceSummary?,
+    )
+
     /** A3/R3-2: a genuine finish tears the VM down; late callbacks and events are dropped. */
     @Volatile private var disposed = false
 
@@ -286,6 +298,9 @@ class CloneViewModel(
                         CloneSpec(entry.originalPackage, entry.clonePackage, entry.labelLiteral, entry.keepOriginalLabel),
                     ),
                 )
+                // Defensive: UpdateStarted is accepted only from Idle, so the dispatch
+                // above always lands FormConfirmed. Unreachable today; kept as cheap
+                // insurance against a future state-machine change.
                 updateRunArmed = state is CloneState.FormConfirmed
                 if (state is CloneState.FormConfirmed) startRun()
             }
@@ -318,6 +333,10 @@ class CloneViewModel(
     var historyRows: List<HistoryRowModel> = emptyList()
         private set
 
+    /** A load is in flight; the history screen shows a loading label until rows land. */
+    var historyLoading: Boolean = false
+        private set
+
     /** Bumped on main by EVERY load and clear, so an in-flight load lands dead. */
     private var historyLoadGen = 0L
 
@@ -336,6 +355,8 @@ class CloneViewModel(
     fun loadHistory() {
         historyLoadGen += 1
         val gen = historyLoadGen
+        historyLoading = true
+        onUpdate?.invoke()
         launchHistoryWrite {
             val entries = history.list()
             val sourceFacts = LinkedHashMap<String, InstalledPackageFacts?>()
@@ -360,6 +381,7 @@ class CloneViewModel(
             scope.launch {
                 if (disposed || historyLoadGen != gen) return@launch
                 historyRows = rows
+                historyLoading = false
                 onUpdate?.invoke()
             }
         }
@@ -386,12 +408,15 @@ class CloneViewModel(
      * (the assignment lands before the body runs) and stall every later write.
      */
     private fun launchHistoryWrite(block: suspend () -> Unit): Job {
-        val prior = historyWriteJob
-        val job = scope.launch(ioDispatcher) {
-            prior?.join()
-            runCatching { block() }
+        val job: Job
+        synchronized(historyWriteLock) {
+            val prior = historyWriteJob
+            job = scope.launch(ioDispatcher) {
+                prior?.join()
+                runCatching { block() }
+            }
+            historyWriteJob = job
         }
-        historyWriteJob = job
         return job
     }
 
@@ -570,6 +595,9 @@ class CloneViewModel(
         autoInstallRun = if (updateRunArmed) gen else null
         updateRunArmed = false
         val binding = sourceBinding
+        // One snapshot on main: the Succeeded upsert must never re-read fields a
+        // later pick/update could have moved.
+        runContext = RunContext(spec, binding, activeSource)
         runJob = scope.launch {
             try {
                 val artifact =
@@ -652,10 +680,11 @@ class CloneViewModel(
      * a one-touch update in Done.
      */
     private fun recordSucceeded() {
-        val spec = activeSpec ?: return
+        val context = runContext ?: return
+        val spec = context.spec
         val now = System.currentTimeMillis()
-        val labelBase = activeSource?.labelBase ?: spec.originalPackage
-        val sourceKind = if (sourceBinding?.installedPackage != null) "installed" else "file"
+        val labelBase = context.source?.labelBase ?: spec.originalPackage
+        val sourceKind = if (context.binding?.installedPackage != null) "installed" else "file"
         val entry = HistoryEntry(
             clonePackage = spec.clonePackage,
             originalPackage = spec.originalPackage,

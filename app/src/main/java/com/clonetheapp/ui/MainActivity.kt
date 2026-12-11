@@ -184,15 +184,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun render() {
         val state = vm.state
-        // Task 4: the SINGLE consume point for a rejected update tap; the VM fires
-        // onUpdate on every rejection set, so this toast always renders.
-        if (vm.consumeUpdateRejected()) {
-            Toast.makeText(this, R.string.history_update_rejected, Toast.LENGTH_SHORT).show()
-        }
         // screenFor FIRST, the history override SECOND: the override must win.
         var screen = screenFor(state)
         val historyShown = vm.shouldShowHistory(vm.state)
         if (historyShown) screen = R.layout.screen_history
+        // Task 4: the SINGLE consume point for a rejected update tap, consumed AFTER
+        // the screen computation so a rejection toast can never land on History.
+        if (vm.consumeUpdateRejected()) {
+            Toast.makeText(this, R.string.history_update_rejected, Toast.LENGTH_SHORT).show()
+        }
         historyBack.isEnabled = historyShown
         if (screen != currentScreen) {
             // FIX 4: any screen change drops the form binding, so re-picking the same
@@ -310,7 +310,9 @@ class MainActivity : AppCompatActivity() {
         }.also { list.adapter = it }
         adapter.submit(rows)
         list.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.txt_history_empty).visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        val empty = findViewById<TextView>(R.id.txt_history_empty)
+        empty.text = getString(if (vm.historyLoading) R.string.history_loading else R.string.history_empty)
+        empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun confirmClearHistory() {
