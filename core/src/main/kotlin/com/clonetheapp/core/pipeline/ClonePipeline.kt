@@ -62,37 +62,57 @@ class ClonePipeline(
      * [CloneArtifact.ApksArchive.members] live under workDir and are valid only
      * until that directory is deleted.
      */
-    fun run(source: ApkSource, spec: CloneSpec, workDir: File, outDir: File, device: DeviceProfile): CloneArtifact {
+    fun run(
+        source: ApkSource,
+        spec: CloneSpec,
+        workDir: File,
+        outDir: File,
+        device: DeviceProfile,
+        onEvent: (PipelineEvent) -> Unit = {},
+    ): CloneArtifact {
         // Run-owned scratch: reader extraction dirs (flat|bundletool|apkm|xapk) and
         // the rebuilt/signed intermediates all land inside one cleanup boundary.
         val scratch = File(workDir, "clone-pipeline")
         try {
             // 1. Open + inspect + validate (T7); device-variant selection is inside.
+            // OPEN fires before the reader so an unreadable source still reports a start.
+            onEvent(PipelineEvent(PipelineStage.OPEN))
             val set = reader.open(source, scratch, device)
+            onEvent(PipelineEvent(PipelineStage.OPEN, detail = "${set.members.size} member(s)"))
             // 2. Total, collision-checked set-wide plan (T4b).
             val manifests = set.members.mapIndexed { index, file -> readManifest(file, set.facts[index].fileName) }
+            onEvent(PipelineEvent(PipelineStage.MANIFESTS))
             val base = set.facts.first { it.splitName == null }
             val plan = planBuilder.build(
                 set.facts, manifests, spec.originalPackage, spec.clonePackage, spec.labelLiteral, spec.keepOriginalLabel,
             )
+            onEvent(PipelineEvent(PipelineStage.PLAN, detail = "${plan.permissionMap.size} permission(s) renamed"))
             // 3. Patch each member manifest (T4).
-            val patched = manifests.mapIndexed { index, bytes -> patcher.patch(bytes, plan, set.facts[index].fileName) }
+            val patched = manifests.mapIndexed { index, bytes ->
+                val member = set.facts[index].fileName
+                patcher.patch(bytes, plan, member).also { onEvent(PipelineEvent(PipelineStage.PATCH, member)) }
+            }
             // 4. Rebuild each member with its replacement manifest (T5).
             val rebuilt = patched.mapIndexed { index, bytes ->
                 File(scratch, "rebuilt-$index.apk").also { output ->
                     output.parentFile.mkdirs()
                     rebuilder.rebuild(set.members[index], output, bytes)
+                    onEvent(PipelineEvent(PipelineStage.REBUILD, set.facts[index].fileName))
                 }
             }
             // 5. Pipeline-owned structural check; the code's pinned throw site.
             val mappedPermissions = plan.permissionMap.values.toSet()
             rebuilt.forEachIndexed { index, file ->
-                requireRebuiltManifest(file, spec.clonePackage, set.facts[index].fileName, mappedPermissions)
+                val member = set.facts[index].fileName
+                requireRebuiltManifest(file, spec.clonePackage, member, mappedPermissions)
+                onEvent(PipelineEvent(PipelineStage.CHECK, member))
             }
             // 6. Key identity (T6), loaded only after members rebuild cleanly.
             val key = keyStore()
+            onEvent(PipelineEvent(PipelineStage.KEYS, detail = key.keyId))
             // 7. v1 is a set-wide decision from the member SDK facts (T6 policy).
             val includeV1 = set.facts.any { signer.requiresV1(it.minSdk) }
+            onEvent(PipelineEvent(PipelineStage.SIGN, detail = if (includeV1) "v1+v2" else "v2"))
             // 8. Sign every member, verify, and re-read alignment post-signing. Failures
             // name the source member, never the scratch rebuilt-N/signed-N files.
             val signed = rebuilt.mapIndexed { index, file ->
@@ -104,12 +124,19 @@ class ClonePipeline(
                 val member = set.facts[index].fileName
                 signer.verify(file, member)
                 requireSignedAlignment(file, member)
+                onEvent(PipelineEvent(PipelineStage.SIGN, member, "ok"))
             }
             // 9-10. Assemble: one member is a bare APK; a set goes through the writer
             // and only ApksArchive.members are installable.
             outDir.mkdirs()
-            return if (signed.size == 1) publishSingle(signed[0], artifactName(spec, archive = false), outDir)
+            val artifact = if (signed.size == 1) publishSingle(signed[0], artifactName(spec, archive = false), outDir)
             else publishArchive(signed, set.facts, base, spec, key, outDir)
+            val published = when (artifact) {
+                is CloneArtifact.SingleApk -> artifact.file
+                is CloneArtifact.ApksArchive -> artifact.file
+            }
+            onEvent(PipelineEvent(PipelineStage.PUBLISH, detail = published.name))
+            return artifact
         } catch (e: Throwable) {
             // Best-effort scratch cleanup; it never masks the primary typed error.
             try {

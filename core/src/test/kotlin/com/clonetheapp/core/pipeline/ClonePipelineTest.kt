@@ -661,6 +661,55 @@ class ClonePipelineTest {
         }
     }
 
+    // ---------------------------------------------------------------- Task 2: pipeline events
+
+    @Test
+    fun `run emits the pinned event trail in order`() {
+        val src = temp.newFolder("src-events")
+        val source = splitSet(
+            src, 26,
+            "config.en.apk" to richManifest("com.example", minSdk = 26, split = "config.en"),
+        )
+        val events = mutableListOf<PipelineEvent>()
+        pipeline().run(
+            source, CloneSpec("com.example", "com.clone.app", null, false),
+            temp.newFolder("work-events"), temp.newFolder("out-events"), device,
+        ) { events += it }
+        assertEquals(
+            listOf(
+                PipelineEvent(PipelineStage.OPEN),
+                PipelineEvent(PipelineStage.OPEN, detail = "2 member(s)"),
+                PipelineEvent(PipelineStage.MANIFESTS),
+                PipelineEvent(PipelineStage.PLAN, detail = "0 permission(s) renamed"),
+                PipelineEvent(PipelineStage.PATCH, "base.apk"),
+                PipelineEvent(PipelineStage.PATCH, "config.en.apk"),
+                PipelineEvent(PipelineStage.REBUILD, "base.apk"),
+                PipelineEvent(PipelineStage.REBUILD, "config.en.apk"),
+                PipelineEvent(PipelineStage.CHECK, "base.apk"),
+                PipelineEvent(PipelineStage.CHECK, "config.en.apk"),
+                PipelineEvent(PipelineStage.KEYS, detail = CloneKeyStore.loadOrCreate(keysDir()).keyId),
+                PipelineEvent(PipelineStage.SIGN, detail = "v2"),
+                PipelineEvent(PipelineStage.SIGN, "base.apk", "ok"),
+                PipelineEvent(PipelineStage.SIGN, "config.en.apk", "ok"),
+                PipelineEvent(PipelineStage.PUBLISH, detail = "com.example.apks"),
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `unreadable source emits the leading OPEN before the reader runs and nothing else`() {
+        val broken = File(temp.root, "broken.apk").apply { writeText("not a zip") }
+        val events = mutableListOf<PipelineEvent>()
+        expectClone(ErrorCode.CORRUPT_ARCHIVE) {
+            pipeline().run(
+                ApkSource.FileSource(broken), goldenSpec,
+                temp.newFolder("work-broken"), temp.newFolder("out-broken"), device,
+            ) { events += it }
+        }
+        assertEquals(listOf(PipelineEvent(PipelineStage.OPEN)), events)
+    }
+
     /** Runs a pipeline check that must throw the typed validation failure. */
     private fun assertValidation(block: () -> Unit) = expectClone(ErrorCode.REBUILD_VALIDATION_FAILED, block = block)
 }
