@@ -114,7 +114,7 @@ class InstallProtocolTest {
         newCoordinator()
         provider.createFailure = IOException("create boom")
         coordinator.start(coordinator.claim(), listOf(member("base.apk", 1)), "com.clone") { outcomes += it }
-        assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED), outcomes.single())
+        assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED, null), outcomes.single())
         assertEquals("no session may be created", 0, provider.createdCount)
         assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
     }
@@ -129,7 +129,7 @@ class InstallProtocolTest {
             listOf(member("base.apk", 1), member("split_x.apk", 2)),
             "com.clone",
         ) { outcomes += it }
-        assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED), outcomes.single())
+        assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED, null), outcomes.single())
         assertEquals(listOf(1), provider.abandoned)
         assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
     }
@@ -203,7 +203,7 @@ class InstallProtocolTest {
     fun `policy rejection status maps to INSTALL_POLICY_BLOCKED`() {
         start(member("base.apk", 1))
         coordinator.onStatus(PackageInstaller.STATUS_FAILURE_BLOCKED, "INSTALL_FAILED_POLICY_BLOCKED_BY_ADMIN", null, statusSessionId = 1)
-        assertEquals(InstallOutcome.Failed(INSTALL_POLICY_BLOCKED), outcomes.single())
+        assertEquals(InstallOutcome.Failed(INSTALL_POLICY_BLOCKED, "INSTALL_FAILED_POLICY_BLOCKED_BY_ADMIN"), outcomes.single())
         assertEquals(listOf(1), provider.abandoned)
         assertEquals(emptyList<SessionJournal.Entry>(), journalEntries())
     }
@@ -212,14 +212,17 @@ class InstallProtocolTest {
     fun `policy rejection message on generic failure maps to INSTALL_POLICY_BLOCKED`() {
         start(member("base.apk", 1))
         coordinator.onStatus(PackageInstaller.STATUS_FAILURE, "INSTALL_FAILED_POLICY_DISALLOWED_INSTALL", null, statusSessionId = 1)
-        assertEquals(InstallOutcome.Failed(INSTALL_POLICY_BLOCKED), outcomes.single())
+        assertEquals(
+            InstallOutcome.Failed(INSTALL_POLICY_BLOCKED, "INSTALL_FAILED_POLICY_DISALLOWED_INSTALL"),
+            outcomes.single(),
+        )
     }
 
     @Test
     fun `aborted status maps to INSTALL_SESSION_FAILED`() {
         start(member("base.apk", 1))
         coordinator.onStatus(PackageInstaller.STATUS_FAILURE_ABORTED, "User cancelled", null, statusSessionId = 1)
-        assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED), outcomes.single())
+        assertEquals(InstallOutcome.Failed(INSTALL_SESSION_FAILED, "User cancelled"), outcomes.single())
         assertEquals(listOf(1), provider.abandoned)
     }
 
@@ -227,7 +230,37 @@ class InstallProtocolTest {
     fun `storage status maps to INSUFFICIENT_STORAGE`() {
         start(member("base.apk", 1))
         coordinator.onStatus(PackageInstaller.STATUS_FAILURE_STORAGE, null, null, statusSessionId = 1)
-        assertEquals(InstallOutcome.Failed(INSUFFICIENT_STORAGE), outcomes.single())
+        assertEquals(InstallOutcome.Failed(INSUFFICIENT_STORAGE, null), outcomes.single())
+    }
+
+    @Test
+    fun `failure status carries the sanitized platform message as detail`() {
+        start(member("base.apk", 1))
+        val raw = "INSTALL_FAILED_DUPLICATE_PERMISSION: Package com.clone attempting to update com.clone\nwith a permission it does not own"
+        coordinator.onStatus(PackageInstaller.STATUS_FAILURE, raw, null, statusSessionId = 1)
+        assertEquals(
+            InstallOutcome.Failed(
+                INSTALL_SESSION_FAILED,
+                "INSTALL_FAILED_DUPLICATE_PERMISSION: Package com.clone attempting to update com.clone with a permission it does not own",
+            ),
+            outcomes.single(),
+        )
+    }
+
+    @Test
+    fun `status message sanitizer strips control and format characters`() {
+        assertEquals("a b c", sanitizeStatusMessage("a\u0000b\u202Ec\u200B"))
+    }
+
+    @Test
+    fun `status message sanitizer caps at 240 characters`() {
+        assertEquals(240, sanitizeStatusMessage("x".repeat(300))?.length)
+    }
+
+    @Test
+    fun `status message sanitizer maps blank to null`() {
+        assertEquals(null, sanitizeStatusMessage(null))
+        assertEquals(null, sanitizeStatusMessage(" \n\t "))
     }
 
     @Test

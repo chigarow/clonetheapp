@@ -28,7 +28,7 @@ enum class InstallIntent { FreshInstall, Update }
 sealed interface InstallOutcome {
     /** Null sender only in fakes/tests (IntentSender is not JVM-constructible); real flows carry the sender. */
     data class PendingUserAction(val intentSender: IntentSender?) : InstallOutcome
-    data class Failed(val code: ErrorCode) : InstallOutcome
+    data class Failed(val code: ErrorCode, val detail: String? = null) : InstallOutcome
     /** [reconciled]: the status said failure but PackageManager proved the package installed (B9). */
     data class Success(val reconciled: Boolean = false) : InstallOutcome
 }
@@ -164,6 +164,14 @@ internal fun installFailureCode(status: Int, message: String?): ErrorCode = when
     status == PackageInstaller.STATUS_FAILURE_STORAGE -> ErrorCode.INSUFFICIENT_STORAGE
     else -> ErrorCode.INSTALL_SESSION_FAILED
 }
+
+/** Platform status text: strip ISO control + Unicode FORMAT (bidi/zero-width), cap 240, blank -> null. */
+internal fun sanitizeStatusMessage(message: String?): String? =
+    message?.let { raw ->
+        val clean = raw.map { if (Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt()) ' ' else it }
+            .joinToString("").trim().take(240).ifEmpty { null }
+        clean
+    }
 
 /**
  * filesDir/install-sessions.json: a fixed-schema JSON array of session records,
@@ -318,7 +326,7 @@ internal class InstallSessionCoordinator(
                 journal.remove(statusSessionId)
                 onOutcome?.invoke(InstallOutcome.Success())
             }
-            else -> failSession(statusSessionId, installFailureCode(status, message))
+            else -> failSession(statusSessionId, installFailureCode(status, message), sanitizeStatusMessage(message))
         }
     }
 
@@ -351,12 +359,12 @@ internal class InstallSessionCoordinator(
         }
     }
 
-    private fun failSession(sessionId: Int, code: ErrorCode) {
+    private fun failSession(sessionId: Int, code: ErrorCode, detail: String? = null) {
         liveSessionId = -1
         episodeSessionId = -1 // late statuses for the failed session are ignored
         journal.remove(sessionId)
         abandonOnce(sessionId)
-        onOutcome?.invoke(InstallOutcome.Failed(code))
+        onOutcome?.invoke(InstallOutcome.Failed(code, detail))
     }
 
     /** Canceled mid-start: cleanup without an outcome (cancelActive already abandoned). */

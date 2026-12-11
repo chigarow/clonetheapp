@@ -165,6 +165,16 @@ class InstallReconcileTest {
     }
 
     @Test
+    fun `failed detail passes through the reconciler untouched`() {
+        val reported = InstallOutcome.Failed(INSTALL_SESSION_FAILED, "INSTALL_FAILED_DUPLICATE_PERMISSION: boom")
+        assertEquals(
+            reported,
+            reconciler(facts = InstalledPackageFacts(7, "signer-evil"))
+                .reconcile("com.clone", InstallIntent.FreshInstall, reported),
+        )
+    }
+
+    @Test
     fun `pending user action passes through untouched`() {
         assertEquals(
             InstallOutcome.PendingUserAction(intentSender = null),
