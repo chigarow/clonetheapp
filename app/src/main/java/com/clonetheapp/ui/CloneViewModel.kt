@@ -249,7 +249,7 @@ class CloneViewModel(
                     }
                 },
                 onError = { e ->
-                    scope.launch { if (pickGeneration == gen) dispatch(CloneEvent.Failure(e.code, e.member)) }
+                    scope.launch { if (pickGeneration == gen) dispatch(CloneEvent.Failure(e.code, e.member, sanitizeStatusMessage(e.detail))) }
                 },
             )
         }
@@ -678,7 +678,7 @@ class CloneViewModel(
     }
 
     private fun appendRunLog(event: PipelineEvent, now: Long = System.currentTimeMillis()) {
-        if (runLogLines.size == RUN_LOG_CAP) runLogLines.removeFirst()
+        if (runLogLines.size >= RUN_LOG_CAP) runLogLines.removeFirst()
         runLogLines.addLast(
             "%tT %s%s%s".format(
                 now,

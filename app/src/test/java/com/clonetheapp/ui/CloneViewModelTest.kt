@@ -671,7 +671,7 @@ class CloneViewModelTest {
         )
         vm.pickApkFile()
         vm.onPickDelivered("content://Photos.apks")
-        assertEquals(CloneState.Failed(ErrorCode.INPUT_UNREADABLE, "Photos.apks"), vm.state)
+        assertEquals(CloneState.Failed(ErrorCode.INPUT_UNREADABLE, "Photos.apks", "no manifest"), vm.state)
     }
 
     // --- Fix round 2, F2: pick delivery (staging + mining) runs on the VM io dispatcher ---

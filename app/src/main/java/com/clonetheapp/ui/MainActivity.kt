@@ -313,7 +313,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun bindRunLog() {
         val scroll = findViewById<NestedScrollView>(R.id.log_terminal_scroll)
-        val atBottom = scroll.scrollY + scroll.height >= scroll.getChildAt(0).height
+        val childHeight = scroll.getChildAt(0)?.height ?: 0
+        val atBottom = childHeight > 0 && scroll.scrollY + scroll.height >= childHeight
         scroll.visibility = View.VISIBLE
         findViewById<TextView>(R.id.log_terminal).text = vm.runLogs.joinToString("\n")
         if (atBottom) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }

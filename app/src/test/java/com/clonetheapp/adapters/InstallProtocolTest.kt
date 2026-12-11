@@ -250,11 +250,15 @@ class InstallProtocolTest {
     @Test
     fun `status message sanitizer strips control and format characters`() {
         assertEquals("a b c", sanitizeStatusMessage("a\u0000b\u202Ec\u200B"))
+        assertEquals("d e", sanitizeStatusMessage("d\u007Fe"))
     }
 
     @Test
     fun `status message sanitizer caps at 240 characters`() {
         assertEquals(240, sanitizeStatusMessage("x".repeat(300))?.length)
+        assertEquals(240, sanitizeStatusMessage("x".repeat(240))?.length)
+        assertEquals("x".repeat(240), sanitizeStatusMessage("x".repeat(241)))
+        assertEquals("x".repeat(240), sanitizeStatusMessage("   " + "x".repeat(240) + "   "))
     }
 
     @Test

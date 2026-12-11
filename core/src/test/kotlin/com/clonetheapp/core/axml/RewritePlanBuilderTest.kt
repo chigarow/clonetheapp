@@ -97,6 +97,12 @@ class RewritePlanBuilderTest {
         assertFalse(plan.permissionMap.containsKey("android.permission.X"))
     }
 
+    @Test fun `bare framework prefix stays unclaimed`() {
+        val base = doc().apply { declares(this, "permission", "android.permission") }
+        val plan = builder.build(listOf(facts("base.apk", null)), listOf(base.encode()), orig, clone, null, false)
+        assertFalse(plan.permissionMap.containsKey("android.permission"))
+    }
+
     @Test fun `same declaration in two members does not collide`() {
         val base = doc().apply { declares(this, "permission", "external.P") }
         val feature = doc("feature").apply { declares(this, "permission", "external.P") }
