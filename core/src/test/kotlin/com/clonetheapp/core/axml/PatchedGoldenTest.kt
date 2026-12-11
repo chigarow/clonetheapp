@@ -24,13 +24,17 @@ class PatchedGoldenTest {
             val doc = ZipFile(apk).use { AxmlDocument.parse(it.getInputStream(it.getEntry("AndroidManifest.xml")).readBytes()) }
             assertEquals(new, doc.packageName)
             val collected = listOf("package" to new, "label" to label, "name" to "$old.MainActivity",
+                "name" to "android.intent.action.MAIN", "name" to "android.intent.category.LAUNCHER",
                 "label" to label, "name" to "$old.LauncherActivity", "name" to "android.intent.action.MAIN",
                 "name" to "android.intent.category.LAUNCHER", "name" to "$old.SyncService",
                 "name" to "$old.DataProvider", "authorities" to "$new.data")
             val actual = doc.elements.flatMap { e -> e.attributes.filter { a ->
                 val n = doc.stringPool[a.name]; n in setOf("package", "label", "name", "authorities")
             }.map { doc.stringPool[it.name] to doc.stringPool[it.value.data] } }
-            assertEquals(collected, actual)
+            // aapt2 reorders attributes inside an element (label before name), so the
+            // multiset is the contract; the changed-edits list below stays ordered.
+            fun sorted(pairs: List<Pair<String, String>>) = pairs.sortedBy { "${it.first}=${it.second}" }
+            assertEquals(sorted(collected), sorted(actual))
             val changed = listOf("package" to new, "label" to label, "name" to "$old.MainActivity",
                 "name" to "$old.LauncherActivity", "label" to label, "name" to "$old.SyncService",
                 "name" to "$old.DataProvider", "authorities" to "$new.data")

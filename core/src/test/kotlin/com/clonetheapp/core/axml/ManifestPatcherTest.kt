@@ -182,6 +182,16 @@ class ManifestPatcherTest {
         }
     }
 
+    /** Pinned ceiling: a mixed filter (literal MAIN + referenced LAUNCHER) is not a launcher entry. */
+    @Test fun `mixed literal main with referenced launcher stays non-launcher`() {
+        val d = doc(); launcher(d)
+        val category = d.elements.single { d.stringPool[it.name] == "category" }
+        category.attributes.single { d.stringPool[it.name] == "name" }.value = TypedValue(1, 0x7f010000)
+        val out = patch(d, plan("X"))
+        assertEquals("X", value(out, app(out), "label"))
+        assertEquals("Old", value(out, out.elements.single { out.stringPool[it.name] == "activity" }, "label"))
+    }
+
     private fun element(d: AxmlDocument, tag: String, label: String?): StartElement {
         val e = d.addElement(app(d), tag)
         add(d, e, "name", ".Launch")

@@ -14,7 +14,7 @@ class GoldenManifestTest {
         assertEquals("com.clonetheapp.golden", doc.packageName)
         val tags = doc.elements.groupingBy { doc.stringPool[it.name] }.eachCount()
         assertEquals(mapOf("manifest" to 1, "uses-sdk" to 1, "application" to 1, "activity" to 2,
-            "intent-filter" to 1, "action" to 1, "category" to 1, "service" to 1, "provider" to 1), tags)
+            "intent-filter" to 2, "action" to 2, "category" to 2, "service" to 1, "provider" to 1), tags)
         val app = doc.elements.single { doc.stringPool[it.name] == "application" }
         val label = app.attributes.single { doc.stringPool[it.name] == "label" }
         assertEquals("Clône 🌍", doc.stringPool[label.value.data])
