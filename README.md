@@ -1,7 +1,7 @@
 <h1 align="center">clonetheapp</h1>
 
 <p align="center">
-  <img src="logo/logo.jpeg" alt="clonetheapp logo" width="128">
+  <img src="logo/logo.png" alt="clonetheapp logo" width="128">
 </p>
 
 <p align="center"><strong>Clone Android apps on-device, fully offline.</strong></p>
