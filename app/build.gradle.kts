@@ -9,8 +9,8 @@ android {
         applicationId = "com.clonetheapp"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         testInstrumentationRunner = "com.clonetheapp.CloneInstrumentationRunner"
     }
     compileOptions {
