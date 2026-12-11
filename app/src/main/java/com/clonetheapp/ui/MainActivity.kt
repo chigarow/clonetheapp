@@ -191,7 +191,7 @@ class MainActivity : AppCompatActivity() {
         // Task 4: the SINGLE consume point for a rejected update tap, consumed AFTER
         // the screen computation so a rejection toast can never land on History.
         if (vm.consumeUpdateRejected()) {
-            Toast.makeText(this, R.string.history_update_rejected, Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, R.string.history_update_rejected, Toast.LENGTH_SHORT).show()
         }
         historyBack.isEnabled = historyShown
         if (screen != currentScreen) {

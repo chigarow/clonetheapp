@@ -29,8 +29,10 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A2: the picked source decision, owned by the RETAINED VM. Exactly one of
@@ -138,6 +140,16 @@ class CloneViewModel(
 
     /** Serializes the history-write tail capture/assign against non-main callers. */
     private val historyWriteLock = Any()
+
+    /**
+     * Dedicated writer scope: writes are bounded file IO; dropping a queued record
+     * or the auto install on dispose is worse than a briefly-live scope that drains
+     * naturally. NEVER canceled in dispose().
+     */
+    private val historyScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    /** The render scope's dispatcher without its Job; history writes hop here to settle UI state. */
+    private val mainContext = scope.coroutineContext.minusKey(Job)
 
     /** Run context captured on main at RUN START; recordSucceeded reads only this snapshot. */
     private var runContext: RunContext? = null
@@ -358,31 +370,42 @@ class CloneViewModel(
         historyLoading = true
         onUpdate?.invoke()
         launchHistoryWrite {
-            val entries = history.list()
-            val sourceFacts = LinkedHashMap<String, InstalledPackageFacts?>()
-            val cloneFacts = LinkedHashMap<String, InstalledPackageFacts?>()
-            for (entry in entries) {
-                if (!sourceFacts.containsKey(entry.originalPackage)) {
-                    sourceFacts[entry.originalPackage] =
-                        runCatching { installedApps.packageFacts(entry.originalPackage) }.getOrNull()
+            try {
+                val entries = history.list()
+                val sourceFacts = LinkedHashMap<String, InstalledPackageFacts?>()
+                val cloneFacts = LinkedHashMap<String, InstalledPackageFacts?>()
+                for (entry in entries) {
+                    if (!sourceFacts.containsKey(entry.originalPackage)) {
+                        sourceFacts[entry.originalPackage] =
+                            runCatching { installedApps.packageFacts(entry.originalPackage) }.getOrNull()
+                    }
+                    if (!cloneFacts.containsKey(entry.clonePackage)) {
+                        cloneFacts[entry.clonePackage] =
+                            runCatching { installedApps.packageFacts(entry.clonePackage) }.getOrNull()
+                    }
                 }
-                if (!cloneFacts.containsKey(entry.clonePackage)) {
-                    cloneFacts[entry.clonePackage] =
-                        runCatching { installedApps.packageFacts(entry.clonePackage) }.getOrNull()
+                val rows = buildRows(
+                    entries = entries,
+                    sourceInstalled = sourceFacts.filterValues { it != null }.keys,
+                    sourceVersionOf = { pkg -> sourceFacts[pkg]?.versionCode },
+                    cloneInstalled = cloneFacts.filterValues { it != null }.keys,
+                    cloneVersionOf = { pkg -> cloneFacts[pkg]?.versionCode },
+                )
+                scope.launch {
+                    if (disposed || historyLoadGen != gen) return@launch
+                    historyRows = rows
+                    historyLoading = false
+                    onUpdate?.invoke()
                 }
-            }
-            val rows = buildRows(
-                entries = entries,
-                sourceInstalled = sourceFacts.filterValues { it != null }.keys,
-                sourceVersionOf = { pkg -> sourceFacts[pkg]?.versionCode },
-                cloneInstalled = cloneFacts.filterValues { it != null }.keys,
-                cloneVersionOf = { pkg -> cloneFacts[pkg]?.versionCode },
-            )
-            scope.launch {
-                if (disposed || historyLoadGen != gen) return@launch
-                historyRows = rows
-                historyLoading = false
-                onUpdate?.invoke()
+            } finally {
+                // A throwing read or row build must never leave the screen stuck on
+                // Loading; the success hop above already settled its own generation.
+                withContext(mainContext) {
+                    if (!disposed && historyLoadGen == gen && historyLoading) {
+                        historyLoading = false
+                        onUpdate?.invoke()
+                    }
+                }
             }
         }
     }
@@ -411,7 +434,7 @@ class CloneViewModel(
         val job: Job
         synchronized(historyWriteLock) {
             val prior = historyWriteJob
-            job = scope.launch(ioDispatcher) {
+            job = historyScope.launch(ioDispatcher) {
                 prior?.join()
                 runCatching { block() }
             }

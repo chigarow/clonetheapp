@@ -43,8 +43,10 @@ interface HistoryStore {
  * to a unique temp file in the same directory and are renamed into place; the
  * first write of an instance sweeps only `clone-history-*.tmp` files older
  * than 10 minutes, so another instance's in-flight temp is never swept. A
- * corrupt file reads as empty, a malformed record is skipped and the valid
- * records survive. Timestamps are stored exactly as supplied.
+ * corrupt file reads as empty; an unterminated string is a structural break
+ * that voids the WHOLE file (whole-file corruption), while a record that
+ * fails to decode on its own is skipped and the valid records survive.
+ * Timestamps are stored exactly as supplied.
  */
 class CloneHistoryStore(private val file: File) : HistoryStore {
     /** First write of this instance sweeps temps a killed write left behind. */
@@ -111,6 +113,7 @@ class CloneHistoryStore(private val file: File) : HistoryStore {
                     lastInstall = r["lastInstall"] as String,
                 )
             }.getOrNull() ?: continue
+            // Duplicate keys resolve last-wins by design (plain map overwrite).
             entries[entry.clonePackage] = entry
         }
         return entries
@@ -123,10 +126,12 @@ class CloneHistoryStore(private val file: File) : HistoryStore {
             val cutoff = System.currentTimeMillis() - STALE_TEMP_AGE_MS
             dir.listFiles().orEmpty()
                 .filter { it.name.startsWith("clone-history-") && it.name.endsWith(".tmp") && it.lastModified() < cutoff }
-                .forEach { it.delete() }
+                .forEach { runCatching { it.delete() } } // a failed sweep must never fail the write
             sweptTemps = true
         }
-        val tmp = File(dir, "clone-history-${System.nanoTime()}.tmp")
+        // Random token: two writers can share a nanoTime tick, and the sweep skips
+        // fresh temps, so a collision would corrupt an in-flight write.
+        val tmp = File(dir, "clone-history-${System.nanoTime()}-${java.util.UUID.randomUUID()}.tmp")
         try {
             tmp.writeText(HistoryJson.write(entries))
             Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)

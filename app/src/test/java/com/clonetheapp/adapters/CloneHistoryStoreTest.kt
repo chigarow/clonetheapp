@@ -284,6 +284,47 @@ class CloneHistoryStoreTest {
     }
 
     @Test
+    fun `a truncated string in a middle record voids the whole file`() {
+        val store = CloneHistoryStore(file)
+        store.upsert(entry("a", label = "First"))
+        store.upsert(entry("b", updated = 2, label = "Second"))
+        val text = file.readText()
+        file.writeText(text.replace("\"labelLiteral\":\"Second\"", "\"labelLiteral\":\"Second"))
+
+        assertTrue("a structurally broken record empties the whole store", store.list().isEmpty())
+
+        store.upsert(entry("fresh"))
+        assertEquals(listOf("fresh"), CloneHistoryStore(file).list().map { it.clonePackage })
+    }
+
+    @Test
+    fun `an unsweepable stale temp does not fail the write`() {
+        dir.mkdirs()
+        val blocker = File(dir, "clone-history-blocked.tmp").apply {
+            mkdirs()
+            File(this, "keep").writeText("x")
+            setLastModified(System.currentTimeMillis() - 11 * 60_000)
+        }
+
+        CloneHistoryStore(file).upsert(entry("a"))
+
+        assertTrue("the sweep failure is ignored", blocker.exists())
+        assertEquals(listOf("a"), CloneHistoryStore(file).list().map { it.clonePackage })
+    }
+
+    @Test
+    fun `duplicate clonePackage keys resolve last-wins`() {
+        val store = CloneHistoryStore(file)
+        store.upsert(entry("a", label = "First"))
+        store.upsert(entry("b", label = "Second"))
+        file.writeText(file.readText().replace("\"clonePackage\":\"b\"", "\"clonePackage\":\"a\""))
+
+        val only = store.list().single()
+        assertEquals("a", only.clonePackage)
+        assertEquals("the last record wins", "Second", only.labelLiteral)
+    }
+
+    @Test
     fun `raw control characters make only that record malformed`() {
         for (control in listOf('\n', '\u0000')) {
             file.delete()

@@ -1946,6 +1946,55 @@ class CloneViewModelTest {
         assertEquals(HistoryStatus.NotUpdatable, vm.historyRows[1].status)
     }
 
+    @Test fun `a throwing history read settles the loading state`() {
+        val history = object : HistoryStore {
+            override fun list(): List<HistoryEntry> = throw IllegalStateException("store died")
+            override fun upsert(e: HistoryEntry) = Unit
+            override fun markInstall(clonePackage: String, status: String) = Unit
+            override fun remove(clonePackage: String) = Unit
+            override fun clear() = Unit
+        }
+        val vm = vm(history = history)
+        var renders = 0
+        vm.onUpdate = { renders++ }
+        vm.loadHistory()
+
+        assertFalse("a throwing read must not stick Loading", vm.historyLoading)
+        assertTrue("the empty state must be shown", vm.historyRows.isEmpty())
+        assertTrue("the settled state must reach the shell", renders > 0)
+    }
+
+    @Test fun `dispose does not drop a queued history write`() {
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "t5-dispose") }
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val history = object : HistoryStore {
+                override fun list(): List<HistoryEntry> {
+                    log += "load"
+                    entered.countDown()
+                    release.await(2, TimeUnit.SECONDS)
+                    return emptyList()
+                }
+                override fun upsert(e: HistoryEntry) = Unit
+                override fun markInstall(clonePackage: String, status: String) = Unit
+                override fun remove(clonePackage: String) = Unit
+                override fun clear() { log += "clear" }
+            }
+            val vm = vm(history = history, ioDispatcher = io.asCoroutineDispatcher())
+            vm.loadHistory()
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            vm.clearHistory()
+            vm.dispose()
+            release.countDown()
+
+            awaitTrue(2_000) { "clear" in log }
+        } finally {
+            io.shutdownNow()
+        }
+    }
+
     @Test fun `history rows refresh on every load`() {
         val versions = hashMapOf("com.foo" to 7L, "com.foo2" to 7L)
         val vm = vm(installed = VersionedInstalled(versions), history = ListingHistory(listOf(updateEntry())))
