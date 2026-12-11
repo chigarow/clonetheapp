@@ -5,3 +5,7 @@ local.properties
 .DS_Store
 *.iml
 .superpowers/
+
+/docs
+/scripts
+/logo
