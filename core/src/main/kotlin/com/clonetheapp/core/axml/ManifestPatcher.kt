@@ -49,8 +49,8 @@ object ManifestPatcher {
         }
         fun launcherEntry(e: StartElement) = e.childNodes.any { f ->
             f.namespace == -1 && pool[f.name] == "intent-filter" &&
-                f.childNodes.any { pool[it.name] == "action" && nameOf(it) == MAIN } &&
-                f.childNodes.any { pool[it.name] == "category" && nameOf(it) == LAUNCHER }
+                f.childNodes.any { it.namespace == -1 && pool[it.name] == "action" && nameOf(it) == MAIN } &&
+                f.childNodes.any { it.namespace == -1 && pool[it.name] == "category" && nameOf(it) == LAUNCHER }
         }
         val base = root.attributes.none { it.namespace == -1 && pool[it.name] == "split" }
         root.attributes.firstOrNull { android(it) && pool[it.name] == "sharedUserId" }?.let {

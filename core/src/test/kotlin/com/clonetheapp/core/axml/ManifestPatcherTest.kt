@@ -182,6 +182,39 @@ class ManifestPatcherTest {
         }
     }
 
+    /** Review hardening: an action element outside the manifest namespace is not a launcher marker. */
+    @Test fun `namespaced action element is not a launcher marker`() {
+        val out = AxmlDocument.parse(ManifestPatcher.patch(namespacedActionManifest(), plan("X"), "base.apk"))
+        assertEquals("X", value(out, app(out), "label"))
+        assertEquals("Old", value(out, out.elements.single { out.stringPool[it.name] == "activity" }, "label"))
+    }
+
+    /**
+     * Minimal manifest with a namespaced `action` child: android:name is a literal
+     * MAIN, but the element itself sits in "urn:other", so it is not a launcher marker.
+     */
+    private fun namespacedActionManifest(): ByteArray {
+        val strings = listOf(
+            "manifest", "package", "test.pkg", "application", "label", "Old", "activity", "name", ".Main",
+            "intent-filter", "action", "android.intent.action.MAIN", "category", "android.intent.category.LAUNCHER",
+            "urn:other", "android", ANDROID,
+        )
+        fun start(name: Int, ns: Int, attrs: List<ByteArray>) =
+            chunk(0x102, 16, le(1, -1, ns, name) + le(20 or (20 shl 16), attrs.size, 0) + attrs.fold(byteArrayOf()) { a, b -> a + b })
+        fun node(kind: Int, ns: Int, name: Int) = chunk(kind, 16, le(1, -1, ns, name))
+        fun attr(ns: Int, name: Int, value: Int) = le(ns, name, value, 8 or (3 shl 24), value)
+        val content = poolBytes(strings) + node(0x100, 15, 16) +
+            start(0, -1, listOf(attr(-1, 1, 2))) +
+            start(3, -1, listOf(attr(16, 4, 5))) +
+            start(6, -1, listOf(attr(16, 7, 8), attr(16, 4, 5))) +
+            start(9, -1, emptyList()) +
+            start(10, 14, listOf(attr(16, 7, 11))) + node(0x103, 14, 10) +
+            start(12, -1, listOf(attr(16, 7, 13))) + node(0x103, -1, 12) +
+            node(0x103, -1, 9) + node(0x103, -1, 6) + node(0x103, -1, 3) + node(0x103, -1, 0) +
+            node(0x101, 15, 16)
+        return chunk(3, 8, content)
+    }
+
     /** Pinned ceiling: a mixed filter (literal MAIN + referenced LAUNCHER) is not a launcher entry. */
     @Test fun `mixed literal main with referenced launcher stays non-launcher`() {
         val d = doc(); launcher(d)
