@@ -222,6 +222,18 @@ class CloneStateMachineTest {
         assertTrue(machine.state is CloneState.SourceReady)
     }
 
+    @Test fun `android namespace clone package is rejected on submit`() {
+        pick()
+        machine.dispatch(CloneEvent.FormSubmitted("android.foo", "x", keepOriginalLabel = false))
+        assertTrue(machine.state is CloneState.SourceReady)
+    }
+
+    @Test fun `com android clone package is accepted on submit`() {
+        pick()
+        machine.dispatch(CloneEvent.FormSubmitted("com.android.chrome2", "x", keepOriginalLabel = false))
+        assertEquals("com.android.chrome2", (machine.state as CloneState.FormConfirmed).spec.clonePackage)
+    }
+
     // --- Fix round 1, FIX 2: early terminals from FormConfirmed ---
 
     @Test fun `failure before first progress from form confirmed`() {

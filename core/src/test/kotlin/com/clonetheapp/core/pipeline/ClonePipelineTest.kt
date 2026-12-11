@@ -1,8 +1,10 @@
 package com.clonetheapp.core.pipeline
 
+import com.clonetheapp.core.axml.AxmlAttribute
 import com.clonetheapp.core.axml.AxmlDocument
 import com.clonetheapp.core.axml.ManifestPatcher
 import com.clonetheapp.core.axml.RewritePlanBuilder
+import com.clonetheapp.core.axml.TypedValue
 import com.clonetheapp.core.axml.chunk
 import com.clonetheapp.core.axml.le
 import com.clonetheapp.core.axml.poolBytes
@@ -594,9 +596,52 @@ class ClonePipelineTest {
         // Step 5 re-reads what the rebuild wrote: a runaway manifest must fail on
         // the bound (MALFORMED_AXML), not parse or OOM after an unbounded readBytes().
         val failure = expectClone(ErrorCode.MALFORMED_AXML, member = "base.apk") {
-            pipeline().requireRebuiltManifest(oversized, "com.example.clone", "base.apk")
+            pipeline().requireRebuiltManifest(oversized, "com.example.clone", "base.apk", emptySet())
         }
         assertTrue(failure.detail?.contains("exceeds") == true)
+    }
+
+    /** Rebuilt manifest carrying one literal (or non-literal) permission declaration. */
+    private fun declaredManifest(pkg: String, permission: String, literal: Boolean = true): ByteArray {
+        val doc = AxmlDocument.parse(richManifest(pkg))
+        val element = doc.addElement(doc.elements.first(), "permission")
+        val value = doc.stringPool.intern(permission)
+        val android = doc.stringPool.intern("http://schemas.android.com/apk/res/android")
+        doc.addAttribute(element, AxmlAttribute(
+            android, doc.stringPool.intern("name"), value, TypedValue(if (literal) 3 else 1, value),
+        ))
+        return doc.encode()
+    }
+
+    @Test
+    fun `rebuilt manifest with an unmapped literal permission declaration fails closed`() {
+        val rebuilt = File(temp.root, "unmapped-permission.apk")
+        buildApk(rebuilt, listOf(deflated("AndroidManifest.xml", declaredManifest("com.example.clone", "external.P"))))
+        // The plan maps permission names; a declared literal that is not in the mapping is
+        // an artifact-level inconsistency, regardless of how the pipeline would have failed.
+        assertValidation {
+            pipeline().requireRebuiltManifest(rebuilt, "com.example.clone", "base.apk", emptySet())
+        }
+    }
+
+    @Test
+    fun `rebuilt manifest with a non literal permission declaration fails closed`() {
+        val rebuilt = File(temp.root, "nonliteral-permission.apk")
+        buildApk(rebuilt, listOf(deflated("AndroidManifest.xml",
+            declaredManifest("com.example.clone", "external.P", literal = false))))
+        // End to end the patcher fails first on a non-literal value; only this direct call
+        // can exercise the rebuilt-artifact guard, so the name is deliberately "mapped".
+        assertValidation {
+            pipeline().requireRebuiltManifest(rebuilt, "com.example.clone", "base.apk", setOf("external.P"))
+        }
+    }
+
+    @Test
+    fun `rebuilt manifest accepts a framework prefixed declaration without a mapping`() {
+        val rebuilt = File(temp.root, "framework-permission.apk")
+        buildApk(rebuilt, listOf(deflated("AndroidManifest.xml",
+            declaredManifest("com.example.clone", "android.permission.X"))))
+        pipeline().requireRebuiltManifest(rebuilt, "com.example.clone", "base.apk", emptySet())
     }
 
     @Test

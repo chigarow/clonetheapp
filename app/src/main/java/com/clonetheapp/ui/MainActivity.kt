@@ -337,7 +337,7 @@ class MainActivity : AppCompatActivity() {
         val pkg = findViewById<EditText>(R.id.edt_package).text.toString().trim()
         val label = findViewById<EditText>(R.id.edt_label).text.toString().trim()
         val keep = findViewById<CheckBox>(R.id.chk_keep_label).isChecked
-        if (!PackageNameValidator.isValid(pkg)) {
+        if (!PackageNameValidator.isValidClonePackage(pkg)) {
             findViewById<TextView>(R.id.txt_form_error).text = getString(R.string.invalid_package)
             return
         }

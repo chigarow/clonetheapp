@@ -23,6 +23,7 @@ import com.clonetheapp.core.pipeline.CloneSpec
 import com.clonetheapp.domain.CloneEvent
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.CloneStateMachine
+import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
 import com.clonetheapp.preflight.InstallPreflight
 import com.clonetheapp.preflight.PreflightInstallAdapter
@@ -1680,6 +1681,24 @@ class CloneViewModelTest {
         assertEquals("one render for the rejection", 1, updates)
         assertEquals(CloneState.Idle, vm.state)
         assertTrue(history.events.isEmpty())
+    }
+
+    @Test fun `an android namespace clone package rejects while its source still validates`() {
+        val entry = updateEntry(clone = "android.foo", original = "com.foo")
+        val vm = vm()
+        vm.startUpdate(entry)
+        assertTrue("the clone package is rejected", vm.consumeUpdateRejected())
+        assertEquals(CloneState.Idle, vm.state)
+        assertTrue("originalPackage keeps plain package validation",
+            PackageNameValidator.isValid(entry.originalPackage))
+
+        // Contrast: an android.* SOURCE package only validates with plain isValid, so the
+        // clonePackage check must not reject it (the residual is the clone suggestion only).
+        val source = updateEntry(clone = "com.foo2", original = "android.ext.foo")
+        val vm2 = vm(installed = UpdateInstalled(sourceVersion = 9))
+        vm2.startUpdate(source)
+        assertFalse(vm2.consumeUpdateRejected())
+        assertTrue(vm2.state is CloneState.Done)
     }
 
     @Test fun `invalid history entries reject without dispatching`() {

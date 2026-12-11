@@ -67,8 +67,12 @@ class RewritePlanBuilderTest {
             "test.pkg.gamma" to "test.clone.gamma",
             "test.pkg.delta" to "test.clone.delta",
         ), plan.authorityMap)
-        assertEquals(mapOf("test.pkg.P" to "test.clone.P", "test.pkg.G" to "test.clone.G"), plan.permissionMap)
-        assertFalse("external.P is not app-owned", plan.permissionMap.containsKey("external.P"))
+        // Contract change (F1): every literal declaration outside `android.` is claimed.
+        assertEquals(mapOf(
+            "test.pkg.P" to "test.clone.P",
+            "test.pkg.G" to "test.clone.G",
+            "external.P" to "test.clone.external.P",
+        ), plan.permissionMap)
         assertEquals(orig, plan.originalPackage)
         assertEquals(clone, plan.clonePackage)
         assertEquals("Clone", plan.labelLiteral)
@@ -79,6 +83,41 @@ class RewritePlanBuilderTest {
         assertEquals("test.clone.beta;test.clone.gamma", value(patched, prov, "authorities"))
         val uses = patched.elements.single { patched.stringPool[it.name] == "uses-permission" }
         assertEquals("test.clone.P", value(patched, uses, "name"))
+    }
+
+    @Test fun `non package prefixed permission is claimed and renamed`() {
+        val base = doc().apply { declares(this, "permission", "external.P") }
+        val plan = builder.build(listOf(facts("base.apk", null)), listOf(base.encode()), orig, clone, null, false)
+        assertEquals("test.clone.external.P", plan.permissionMap["external.P"])
+    }
+
+    @Test fun `framework prefixed declaration stays unclaimed`() {
+        val base = doc().apply { declares(this, "permission", "android.permission.X") }
+        val plan = builder.build(listOf(facts("base.apk", null)), listOf(base.encode()), orig, clone, null, false)
+        assertFalse(plan.permissionMap.containsKey("android.permission.X"))
+    }
+
+    @Test fun `same declaration in two members does not collide`() {
+        val base = doc().apply { declares(this, "permission", "external.P") }
+        val feature = doc("feature").apply { declares(this, "permission", "external.P") }
+        val allFacts = listOf(facts("base.apk", null), facts("split_feature.apk", "feature"))
+        val plan = builder.build(allFacts, listOf(base.encode(), feature.encode()), orig, clone, null, false)
+        assertEquals(mapOf("external.P" to "test.clone.external.P"), plan.permissionMap)
+    }
+
+    @Test fun `unprefixed and prefixed originals deriving one name collide`() {
+        val base = doc().apply { declares(this, "permission", "external.P") } // derives test.clone.external.P
+        val feature = doc("feature").apply { declares(this, "permission", "test.pkg.external.P") } // same derivation
+        val allFacts = listOf(facts("base.apk", null), facts("split_feature.apk", "feature"))
+        try {
+            builder.build(allFacts, listOf(base.encode(), feature.encode()), orig, clone, null, false)
+            fail("Expected REWRITE_NAME_COLLISION")
+        } catch (e: CloneException) {
+            assertEquals(ErrorCode.REWRITE_NAME_COLLISION, e.code)
+            assertEquals("split_feature.apk", e.member)
+            val detail = requireNotNull(e.detail)
+            assertTrue(detail, detail.contains("test.clone.external.P"))
+        }
     }
 
     @Test fun identicalPlansAcrossAnyMemberOrdering() {

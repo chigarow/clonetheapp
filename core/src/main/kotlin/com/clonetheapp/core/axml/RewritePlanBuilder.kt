@@ -6,9 +6,12 @@ import com.clonetheapp.core.error.ErrorCode
 
 /**
  * Builds the set-wide [RewritePlan]: scans EVERY member manifest, collects all declared
- * provider authorities (semicolon lists split per entry) and app-owned permission/permission-group
- * declarations, and derives TOTAL deterministic maps identical across member orderings.
- * Two different originals deriving the same clone name is a real [ErrorCode.REWRITE_NAME_COLLISION].
+ * provider authorities (semicolon lists split per entry) and permission/permission-group
+ * declarations outside the framework [FRAMEWORK_PERMISSION_PREFIX] namespace, and derives
+ * TOTAL deterministic maps identical across member orderings. Declarations under the
+ * original package keep today's derivation; every other claimed name becomes
+ * `<clonePackage>.<originalName>`. Two different originals deriving the same clone name
+ * is a real [ErrorCode.REWRITE_NAME_COLLISION].
  */
 class RewritePlanBuilder {
     fun build(
@@ -55,6 +58,9 @@ class RewritePlanBuilder {
                         tag in DECLARATION_TAGS && name == "name" &&
                             (value == originalPackage || value.startsWith("$originalPackage.")) ->
                             claim(permissionOwner, permissionMap, value, member.fileName)
+                        tag in DECLARATION_TAGS && name == "name" &&
+                            !value.startsWith(FRAMEWORK_PERMISSION_PREFIX) ->
+                            claim(permissionOwner, permissionMap, value, member.fileName)
                     }
                 }
             }
@@ -62,8 +68,10 @@ class RewritePlanBuilder {
         return RewritePlan(originalPackage, clonePackage, authorityMap, permissionMap, labelLiteral, keepOriginalLabel)
     }
 
-    private companion object {
-        const val ANDROID = "http://schemas.android.com/apk/res/android"
-        val DECLARATION_TAGS = setOf("permission", "permission-group")
+    companion object {
+        /** Platform-owned permission namespace; declarations here are never renamed. */
+        const val FRAMEWORK_PERMISSION_PREFIX = "android."
+        private const val ANDROID = "http://schemas.android.com/apk/res/android"
+        private val DECLARATION_TAGS = setOf("permission", "permission-group")
     }
 }

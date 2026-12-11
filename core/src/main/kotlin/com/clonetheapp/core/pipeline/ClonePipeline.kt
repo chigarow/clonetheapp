@@ -85,7 +85,10 @@ class ClonePipeline(
                 }
             }
             // 5. Pipeline-owned structural check; the code's pinned throw site.
-            rebuilt.forEachIndexed { index, file -> requireRebuiltManifest(file, spec.clonePackage, set.facts[index].fileName) }
+            val mappedPermissions = plan.permissionMap.values.toSet()
+            rebuilt.forEachIndexed { index, file ->
+                requireRebuiltManifest(file, spec.clonePackage, set.facts[index].fileName, mappedPermissions)
+            }
             // 6. Key identity (T6), loaded only after members rebuild cleanly.
             val key = keyStore()
             // 7. v1 is a set-wide decision from the member SDK facts (T6 policy).
@@ -138,9 +141,18 @@ class ClonePipeline(
      * Step-5 structural check on the rebuilt member. The manifest is re-read under
      * [MANIFEST_LIMIT], so a runaway rebuilt manifest fails MALFORMED_AXML on the
      * bound instead of being read whole (A4 residual). A manifest that parses but
-     * carries the wrong package stays REBUILD_VALIDATION_FAILED.
+     * carries the wrong package stays REBUILD_VALIDATION_FAILED. Declared
+     * permission/permission-group names are fail-closed: the plan maps every literal
+     * declaration outside the framework namespace, so a rebuilt manifest may carry
+     * neither an unmapped literal nor a non-literal name. End to end the patcher's
+     * UNRESOLVABLE_MANIFEST_VALUE fires first; this guards the rebuilt artifact itself.
      */
-    internal fun requireRebuiltManifest(rebuilt: File, clonePackage: String, member: String) {
+    internal fun requireRebuiltManifest(
+        rebuilt: File,
+        clonePackage: String,
+        member: String,
+        mappedPermissions: Set<String>,
+    ) {
         val bytes = try {
             ZipFile(rebuilt).use { zip ->
                 val entry = zip.getEntry(MANIFEST_ENTRY)
@@ -150,15 +162,35 @@ class ClonePipeline(
         } catch (e: IOException) {
             throw validation(member, "rebuilt APK is not a readable archive: ${e.message}")
         }
+        val doc = try {
+            AxmlDocument.parse(bytes)
+        } catch (e: CloneException) {
+            throw validation(member, "rebuilt manifest does not re-parse: ${e.message}")
+        }
         val parsedPackage = try {
-            // Parse and package extraction share one boundary: a manifest that parses
+            // Package extraction shares the parse boundary: a manifest that parses
             // but lacks the package attribute fails here, not as a codec error.
-            AxmlDocument.parse(bytes).packageName
+            doc.packageName
         } catch (e: CloneException) {
             throw validation(member, "rebuilt manifest does not re-parse: ${e.message}")
         }
         if (parsedPackage != clonePackage)
             throw validation(member, "rebuilt package '$parsedPackage' is not the clone package")
+        val pool = doc.stringPool
+        for (element in doc.elements) {
+            if (element.namespace != -1) continue
+            val tag = pool[element.name]
+            if (tag != "permission" && tag != "permission-group") continue
+            for (attribute in element.attributes) {
+                if (attribute.namespace == -1 || pool[attribute.namespace] != ANDROID) continue
+                if (pool[attribute.name] != "name") continue
+                if (attribute.value.type != 3)
+                    throw validation(member, "rebuilt $tag/name is not a literal")
+                val value = pool[attribute.value.data]
+                if (value !in mappedPermissions && !value.startsWith(RewritePlanBuilder.FRAMEWORK_PERMISSION_PREFIX))
+                    throw validation(member, "rebuilt $tag/name '$value' has no permission mapping")
+            }
+        }
     }
 
     private fun validation(member: String, detail: String) =
@@ -281,6 +313,7 @@ class ClonePipeline(
 
     private companion object {
         const val MANIFEST_ENTRY = "AndroidManifest.xml"
+        const val ANDROID = "http://schemas.android.com/apk/res/android"
         const val ARSC_ENTRY = "resources.arsc"
         const val EOCD_MIN_BYTES = 22
         const val EOCD_SCAN_WINDOW = 65557L

@@ -34,6 +34,15 @@ class PackageNameGeneratorTest {
     }
     @Test fun `invalid dash in label`() { assertFalse(PackageNameValidator.isValid("com.foo-bar")) }
 
+    // --- isValidClonePackage: the clone package must stay out of the framework namespace ---
+
+    @Test fun `android namespace clone package is invalid`() {
+        assertTrue("plain package validation still accepts it", PackageNameValidator.isValid("android.foo"))
+        assertFalse(PackageNameValidator.isValidClonePackage("android.foo"))
+    }
+    @Test fun `com android clone package stays valid`() { assertTrue(PackageNameValidator.isValidClonePackage("com.android.chrome2")) }
+    @Test fun `ordinary clone package stays valid`() { assertTrue(PackageNameValidator.isValidClonePackage("test.pkg2")) }
+
     // --- PackageNameGenerator.nextFree: appends 2,3,4... skipping installed + original ---
 
     @Test fun `first free appends 2 when base installed`() {

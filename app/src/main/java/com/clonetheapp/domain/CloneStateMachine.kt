@@ -94,7 +94,7 @@ class CloneStateMachine {
             if (s is CloneState.Idle || s is CloneState.SourceReady) sourceReady(e.summary, e.installed) else s
 
         is CloneEvent.FormSubmitted ->
-            if (s is CloneState.SourceReady && PackageNameValidator.isValid(e.clonePackage)) {
+            if (s is CloneState.SourceReady && PackageNameValidator.isValidClonePackage(e.clonePackage)) {
                 CloneState.FormConfirmed(
                     CloneSpec(s.summary.originalPackage, e.clonePackage, e.labelLiteral, e.keepOriginalLabel),
                 )

@@ -280,7 +280,7 @@ class CloneViewModel(
         updateRunArmed = false
         val valid = entry.sourceKind == "installed" &&
             PackageNameValidator.isValid(entry.originalPackage) &&
-            PackageNameValidator.isValid(entry.clonePackage) &&
+            PackageNameValidator.isValidClonePackage(entry.clonePackage) &&
             entry.clonePackage != entry.originalPackage
         if (!valid) {
             rejectUpdate()

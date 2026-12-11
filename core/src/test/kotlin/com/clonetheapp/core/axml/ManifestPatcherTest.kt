@@ -51,6 +51,23 @@ class ManifestPatcherTest {
         }
     }
 
+    @Test fun `unprefixed declaration and references rename together`() {
+        val unprefixed = RewritePlan(
+            orig, clone, emptyMap(), mapOf("external.P" to "test.clone.external.P"), null, false)
+        val d = doc()
+        add(d, d.addElement(d.elements.first(), "permission"), "name", "external.P")
+        add(d, d.addElement(d.elements.first(), "uses-permission"), "name", "external.P")
+        val provider = d.addElement(app(d), "provider")
+        add(d, provider, "name", ".P"); add(d, provider, "permission", "external.P")
+        val out = patch(d, unprefixed)
+        val declaration = out.elements.single { out.stringPool[it.name] == "permission" }
+        val uses = out.elements.single { out.stringPool[it.name] == "uses-permission" }
+        val providerOut = out.elements.single { out.stringPool[it.name] == "provider" }
+        assertEquals("test.clone.external.P", value(out, declaration, "name"))
+        assertEquals("test.clone.external.P", value(out, uses, "name"))
+        assertEquals("test.clone.external.P", value(out, providerOut, "permission"))
+    }
+
     @Test fun authorityEntriesAndMissingKey() {
         val d = doc(); add(d, d.addElement(app(d), "provider"), "authorities", "one;two")
         val out = patch(d); assertEquals("clone.one;clone.two", value(out, out.elements.last(), "authorities"))
