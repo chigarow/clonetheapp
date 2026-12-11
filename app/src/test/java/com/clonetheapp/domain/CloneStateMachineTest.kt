@@ -114,6 +114,35 @@ class CloneStateMachineTest {
         assertFalse(machine.keepScreenOn)
     }
 
+    @Test fun `install rejection detail rides into done`() {
+        pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 40))
+        machine.dispatch(CloneEvent.Succeeded(artifact))
+        machine.dispatch(CloneEvent.InstallRequested)
+        machine.dispatch(
+            CloneEvent.InstallCompleted(
+                ErrorCode.INSTALL_SESSION_FAILED,
+                detail = "INSTALL_FAILED_DUPLICATE_PERMISSION: redeclared com.nuvio.reshaped.permission.MIGRATE",
+            ),
+        )
+        val done = machine.state as CloneState.Done
+        assertSame(artifact, done.artifact)
+        assertEquals(ErrorCode.INSTALL_SESSION_FAILED, done.installBlockedBy)
+        assertFalse(done.installReconciled)
+        assertEquals(
+            "INSTALL_FAILED_DUPLICATE_PERMISSION: redeclared com.nuvio.reshaped.permission.MIGRATE",
+            done.installBlockDetail,
+        )
+    }
+
+    @Test fun `run failure detail lands on failed`() {
+        pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 10))
+        machine.dispatch(CloneEvent.Failure(ErrorCode.CORRUPT_ARCHIVE, "base.apk", "bad central directory"))
+        assertEquals(
+            CloneState.Failed(ErrorCode.CORRUPT_ARCHIVE, "base.apk", "bad central directory"),
+            machine.state,
+        )
+    }
+
     @Test fun `failed install session from install pending`() {
         pick(); confirm(); machine.dispatch(CloneEvent.Progress("run", 40))
         machine.dispatch(CloneEvent.Succeeded(artifact))

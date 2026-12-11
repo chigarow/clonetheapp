@@ -2102,6 +2102,78 @@ class CloneViewModelTest {
         }
     }
 
+    // --- F2 UI half: typed detail on the result screen ---
+
+    @Test fun `install rejection detail lands on done`() {
+        val detail = "INSTALL_FAILED_DUPLICATE_PERMISSION: package com.nuvioreshaped.app attempted " +
+            "to redeclare permission com.nuvio.reshaped.permission.MIGRATE"
+        val vm = vm(
+            install = FakeInstall().apply {
+                outcome = InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED, detail)
+            },
+        )
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.install()
+        val done = vm.state as CloneState.Done
+        assertEquals(ErrorCode.INSTALL_SESSION_FAILED, done.installBlockedBy)
+        assertEquals(detail, done.installBlockDetail)
+    }
+
+    @Test fun `run failure carries the sanitized capped detail`() {
+        val vm = vm { _, _, _ ->
+            throw CloneException(
+                ErrorCode.CORRUPT_ARCHIVE,
+                member = "base.apk",
+                detail = "bad\u0000zip " + "x".repeat(300),
+            )
+        }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val failed = vm.state as CloneState.Failed
+        assertEquals(ErrorCode.CORRUPT_ARCHIVE, failed.code)
+        assertEquals("base.apk", failed.member)
+        assertEquals("the run detail rides the same strip + 240 cap", "bad zip " + "x".repeat(232), failed.detail)
+        assertFalse("no control character may reach the render", failed.detail!!.any { it.isISOControl() })
+    }
+
+    @Test fun `run failure with a blank detail carries null`() {
+        val vm = vm { _, _, _ ->
+            throw CloneException(ErrorCode.CORRUPT_ARCHIVE, member = "base.apk", detail = " \u0007 ")
+        }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertNull((vm.state as CloneState.Failed).detail)
+    }
+
+    @Test fun `install block text appends a present detail only`() {
+        val resolve: (ErrorCode) -> String = { "ERR_${it.name}" }
+        assertEquals("ERR_INSTALL_SESSION_FAILED", installBlockText(ErrorCode.INSTALL_SESSION_FAILED, null, resolve))
+        assertEquals("ERR_INSTALL_SESSION_FAILED", installBlockText(ErrorCode.INSTALL_SESSION_FAILED, "  ", resolve))
+        assertEquals(
+            "ERR_INSTALL_SESSION_FAILED\nplatform said no",
+            installBlockText(ErrorCode.INSTALL_SESSION_FAILED, "platform said no", resolve),
+        )
+    }
+
+    @Test fun `failed block text joins code member and detail without blank lines`() {
+        val resolve: (ErrorCode) -> String = { "ERR_${it.name}" }
+        assertEquals("ERR_CORRUPT_ARCHIVE", failedBlockText(ErrorCode.CORRUPT_ARCHIVE, null, null, resolve))
+        assertEquals(
+            "ERR_CORRUPT_ARCHIVE\nbase.apk",
+            failedBlockText(ErrorCode.CORRUPT_ARCHIVE, "base.apk", " ", resolve),
+        )
+        assertEquals(
+            "ERR_CORRUPT_ARCHIVE\nbase.apk\nbad zip",
+            failedBlockText(ErrorCode.CORRUPT_ARCHIVE, "base.apk", "bad zip", resolve),
+        )
+        assertEquals(
+            "a control-character detail passes through untouched (sanitized at the VM boundary)",
+            "ERR_CORRUPT_ARCHIVE\na\u0001b",
+            failedBlockText(ErrorCode.CORRUPT_ARCHIVE, null, "a\u0001b", resolve),
+        )
+    }
+
     private fun CloneArtifact.outermost(): File = when (this) {
         is CloneArtifact.SingleApk -> file
         is CloneArtifact.ApksArchive -> file

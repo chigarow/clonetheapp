@@ -15,6 +15,7 @@ import com.clonetheapp.adapters.InstalledPackageFacts
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.SafAdapter
 import com.clonetheapp.adapters.artifactInstallFacts
+import com.clonetheapp.adapters.sanitizeStatusMessage
 import com.clonetheapp.core.container.ApkSource
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
@@ -525,7 +526,7 @@ class CloneViewModel(
                                 installActionConsumed = false
                                 dispatch(CloneEvent.InstallUserActionReady(reconciled.intentSender))
                             }
-                            is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(reconciled.code))
+                            is InstallOutcome.Failed -> dispatch(CloneEvent.InstallCompleted(reconciled.code, detail = reconciled.detail))
                             is InstallOutcome.Success -> {
                                 // Receiver trust: the only path allowed to record "installed".
                                 installOutcome = "installed"
@@ -634,7 +635,7 @@ class CloneViewModel(
                 dispatch(CloneEvent.Succeeded(artifact))
             } catch (e: CloneException) {
                 if (runGeneration != gen) return@launch
-                dispatch(CloneEvent.Failure(e.code, e.member))
+                dispatch(CloneEvent.Failure(e.code, e.member, sanitizeStatusMessage(e.detail)))
             }
         }
     }
@@ -815,3 +816,11 @@ internal fun doneBlockCodes(
     storageError: com.clonetheapp.core.error.ErrorCode?,
 ): Pair<com.clonetheapp.core.error.ErrorCode?, com.clonetheapp.core.error.ErrorCode?> =
     installBlockedBy to storageError
+
+/** F2: the install blocker line plus its sanitized platform detail when one exists. */
+internal fun installBlockText(code: ErrorCode, detail: String?, resolve: (ErrorCode) -> String): String =
+    if (detail.isNullOrBlank()) resolve(code) else resolve(code) + "\n" + detail
+
+/** F2: the failed line joins the resolved code, the member and the sanitized detail. */
+internal fun failedBlockText(code: ErrorCode, member: String?, detail: String?, resolve: (ErrorCode) -> String): String =
+    listOf(resolve(code), member, detail?.takeIf { it.isNotBlank() }).filterNotNull().joinToString("\n")

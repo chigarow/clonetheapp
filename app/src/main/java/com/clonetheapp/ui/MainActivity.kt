@@ -355,6 +355,10 @@ class MainActivity : AppCompatActivity() {
         installProgress.visibility = View.GONE
         block.visibility = View.GONE
         storage.visibility = View.GONE
+        // ponytail: getIdentifier over a generated 42-entry string map; a
+        // static when-map is only worth it if lint ever flags this site.
+        fun codeText(code: ErrorCode) =
+            getString(resources.getIdentifier("err_${code.name}", "string", packageName))
         when (state) {
             is CloneState.InstallPending -> {
                 title.setText(R.string.installing)
@@ -382,21 +386,18 @@ class MainActivity : AppCompatActivity() {
                 )
                 // A7/R3-6: a storage failure keeps Done and surfaces its typed code; the
                 // install blocker renders on its own line so neither hides the other.
-                // ponytail: getIdentifier over a generated 42-entry string map; a
-                // static when-map is only worth it if lint ever flags this site.
-                fun codeText(code: com.clonetheapp.core.error.ErrorCode) =
-                    getString(resources.getIdentifier("err_${code.name}", "string", packageName))
                 val (installCode, storageCode) = doneBlockCodes(state.installBlockedBy, vm.storageError)
-                installCode?.let { block.text = codeText(it); block.visibility = View.VISIBLE }
+                installCode?.let {
+                    block.text = installBlockText(it, state.installBlockDetail, ::codeText)
+                    block.visibility = View.VISIBLE
+                }
                 storageCode?.let { storage.text = codeText(it); storage.visibility = View.VISIBLE }
             }
             is CloneState.Failed -> {
                 title.setText(R.string.result_failed)
                 buttons.forEach { it.visibility = View.GONE }
                 artifactView.text = ""
-                block.text = listOf(getString(resources.getIdentifier("err_${state.code.name}", "string", packageName)), state.member?.let { "($it)" } ?: "")
-                    .joinToString(" ")
-                    .trim()
+                block.text = failedBlockText(state.code, state.member, state.detail, ::codeText)
                 block.visibility = View.VISIBLE
             }
             else -> Unit

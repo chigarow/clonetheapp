@@ -34,8 +34,15 @@ sealed interface CloneState {
         val artifact: CloneArtifact,
         val installBlockedBy: ErrorCode?,
         val installReconciled: Boolean = false,
+        /** F2: the sanitized platform rejection text riding the install blocker. */
+        val installBlockDetail: String? = null,
     ) : CloneState
-    data class Failed(val code: ErrorCode, val member: String? = null) : CloneState
+    data class Failed(
+        val code: ErrorCode,
+        val member: String? = null,
+        /** F2: the sanitized typed failure detail. */
+        val detail: String? = null,
+    ) : CloneState
 }
 
 /** Pinned shell events (plan Task 11). */
@@ -55,9 +62,14 @@ sealed interface CloneEvent {
     data object InstallRequested : CloneEvent
     /** Null sender in tests/fakes; the real sender arrives from the install adapter (T12). */
     data class InstallUserActionReady(val intentSender: IntentSender?) : CloneEvent
-    data class InstallCompleted(val blockedBy: ErrorCode? = null, val reconciled: Boolean = false) : CloneEvent
+    data class InstallCompleted(
+        val blockedBy: ErrorCode? = null,
+        val reconciled: Boolean = false,
+        /** F2: a sanitized platform status message (already stripped and capped by the adapter). */
+        val detail: String? = null,
+    ) : CloneEvent
     data class Succeeded(val artifact: CloneArtifact) : CloneEvent
-    data class Failure(val code: ErrorCode, val member: String? = null) : CloneEvent
+    data class Failure(val code: ErrorCode, val member: String? = null, val detail: String? = null) : CloneEvent
     data object Canceled : CloneEvent
 }
 
@@ -126,7 +138,7 @@ class CloneStateMachine {
                 // T12 (pendingSender refresh per install): a consumed episode's sender
                 // must never ride into the next one; PackageInstaller senders are one-shot.
                 pendingSender = null
-                lastArtifact?.let { CloneState.Done(it, e.blockedBy, e.reconciled) } ?: s
+                lastArtifact?.let { CloneState.Done(it, e.blockedBy, e.reconciled, e.detail) } ?: s
             } else {
                 s
             }
@@ -141,7 +153,7 @@ class CloneStateMachine {
             if (s is CloneState.Idle || s is CloneState.Running || s is CloneState.FormConfirmed ||
                 s is CloneState.InstallPending || s is CloneState.Done
             ) {
-                CloneState.Failed(e.code, e.member)
+                CloneState.Failed(e.code, e.member, e.detail)
             } else {
                 s
             }
