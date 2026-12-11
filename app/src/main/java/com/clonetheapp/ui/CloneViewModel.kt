@@ -21,6 +21,8 @@ import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.pipeline.CloneSpec
+import com.clonetheapp.core.pipeline.PipelineEvent
+import com.clonetheapp.core.pipeline.PipelineStage
 import com.clonetheapp.domain.CloneEvent
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.CloneStateMachine
@@ -46,8 +48,9 @@ data class CloneSourceBinding(val file: File?, val installedPackage: String?)
  * Thin plain state-holder between the XML screens and the domain machine; the
  * Activity renders from [state]. Adapters are injected seams with fakes until
  * Task 12. Only [CloneException] from the pipeline is typed; any other throwable
- * is a programming error and crashes honestly. Progress is coarse: the real
- * pipeline has no progress callback, so wiring reports stage boundaries only.
+ * is a programming error and crashes honestly. Progress arrives through two
+ * per-run callbacks: coarse stage percentages and pipeline events that feed the
+ * bounded run log.
  */
 class CloneViewModel(
     private val machine: CloneStateMachine = CloneStateMachine(),
@@ -55,7 +58,7 @@ class CloneViewModel(
     private var installedApps: InstalledAppsAdapter,
     private var installAdapter: InstallAdapter,
     private var output: OutputStore,
-    private var runPipeline: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit) -> CloneArtifact,
+    private var runPipeline: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit, onEvent: (PipelineEvent) -> Unit) -> CloneArtifact,
     val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main.immediate),
     /** A1: releases a Done artifact's durable files when the Done screen exits. */
@@ -103,6 +106,16 @@ class CloneViewModel(
     /** A7: a Keep/Export storage failure keeps Done; the shell surfaces this code and retries. */
     var storageError: ErrorCode? = null
         private set
+
+    /**
+     * F3: bounded run-log snapshot of the current run; main-confined,
+     * generation-guarded, [RUN_LOG_CAP] lines. Cleared by every new episode.
+     */
+    var runLogs: List<String> = emptyList()
+        private set
+
+    /** The ring behind [runLogs]; mutated ONLY on main inside the generation hop. */
+    private val runLogLines = ArrayDeque<String>()
 
     /**
      * A4: the InstallPending sender has been launched. PackageInstaller senders are
@@ -177,7 +190,7 @@ class CloneViewModel(
     internal fun rebind(
         saf: SafAdapter,
         output: OutputStore,
-        runPipeline: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit) -> CloneArtifact,
+        runPipeline: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit, onEvent: (PipelineEvent) -> Unit) -> CloneArtifact,
     ) {
         this.saf = saf
         this.output = output
@@ -199,6 +212,7 @@ class CloneViewModel(
     @Volatile private var pickGeneration = 0L
 
     fun pickApkFile() {
+        clearRunLogs()
         pickGeneration += 1
         updateCheckGen += 1
         updateRunArmed = false
@@ -247,6 +261,7 @@ class CloneViewModel(
     }
 
     fun chooseInstalled(entry: AppEntry) {
+        clearRunLogs()
         updateCheckGen += 1
         updateRunArmed = false
         sourceBinding = CloneSourceBinding(file = null, installedPackage = entry.packageName)
@@ -256,6 +271,7 @@ class CloneViewModel(
     }
 
     fun submit(clonePackage: String, label: String, keepOriginalLabel: Boolean) {
+        clearRunLogs()
         updateCheckGen += 1
         updateRunArmed = false
         dispatch(
@@ -275,6 +291,7 @@ class CloneViewModel(
      * on IO and hop back with the generation AND the Idle state re-checked.
      */
     fun startUpdate(entry: HistoryEntry) {
+        clearRunLogs()
         if (state !is CloneState.Idle) return
         updateCheckGen += 1
         val gen = updateCheckGen
@@ -445,6 +462,7 @@ class CloneViewModel(
     }
 
     fun cancel() {
+        clearRunLogs()
         updateCheckGen += 1
         updateRunArmed = false
         runJob?.cancel()
@@ -610,6 +628,7 @@ class CloneViewModel(
     private fun startRun() {
         val spec = (state as? CloneState.FormConfirmed)?.spec ?: return
         if (runJob?.isActive == true) return // no second run while one is active
+        clearRunLogs()
         runGeneration += 1
         val gen = runGeneration
         activeSpec = spec
@@ -625,12 +644,21 @@ class CloneViewModel(
         runJob = scope.launch {
             try {
                 val artifact =
-                    runPipeline(spec, binding) { stage, pct ->
-                        // L2: the real pipeline reports from Dispatchers.Default; this hop
-                        // re-checks the generation ON the main-confined scope, so a Progress
-                        // that races a Cancel can never dispatch off main or after the cancel.
-                        scope.launch { if (runGeneration == gen) dispatch(CloneEvent.Progress(stage, pct)) }
-                    }
+                    runPipeline(
+                        spec,
+                        binding,
+                        { stage, pct ->
+                            // L2: the real pipeline reports from Dispatchers.Default; this hop
+                            // re-checks the generation ON the main-confined scope, so a Progress
+                            // that races a Cancel can never dispatch off main or after the cancel.
+                            scope.launch { if (runGeneration == gen) dispatch(CloneEvent.Progress(stage, pct)) }
+                        },
+                        { event ->
+                            // F3: the log and the monotonic progress share the same gen-checked
+                            // main hop, so a cancelled run can never write into a newer terminal.
+                            scope.launch { if (runGeneration == gen) onRunEvent(event) }
+                        },
+                    )
                 if (runGeneration != gen) return@launch // stale run terminal
                 dispatch(CloneEvent.Succeeded(artifact))
             } catch (e: CloneException) {
@@ -638,6 +666,34 @@ class CloneViewModel(
                 dispatch(CloneEvent.Failure(e.code, e.member, sanitizeStatusMessage(e.detail)))
             }
         }
+    }
+
+    /** Runs ONLY on main inside [startRun]'s generation-checked hop. */
+    private fun onRunEvent(event: PipelineEvent) {
+        appendRunLog(event)
+        val current = (state as? CloneState.Running)?.progressPct ?: 0
+        val mapped = stagePercent(event.stage)
+        // Monotonic: a later event of an earlier stage never regresses the bar.
+        if (mapped > current) dispatch(CloneEvent.Progress(event.stage.name, mapped))
+    }
+
+    private fun appendRunLog(event: PipelineEvent, now: Long = System.currentTimeMillis()) {
+        if (runLogLines.size == RUN_LOG_CAP) runLogLines.removeFirst()
+        runLogLines.addLast(
+            "%tT %s%s%s".format(
+                now,
+                event.stage.name,
+                event.member?.let { " $it" } ?: "",
+                event.detail?.let { " $it" } ?: "",
+            ),
+        )
+        runLogs = runLogLines.toList()
+        onUpdate?.invoke()
+    }
+
+    private fun clearRunLogs() {
+        runLogLines.clear()
+        runLogs = emptyList()
     }
 
     private fun installedPackages(): Set<String> = installedApps.listInstalled().map { it.packageName }.toSet()
@@ -741,6 +797,24 @@ class CloneViewModel(
         val artifact = durableArtifact ?: return
         durableArtifact = null
         releaseArtifact(artifact)
+    }
+
+    companion object {
+        /** F3: the bounded run-log ring size; the oldest line drops first. */
+        internal const val RUN_LOG_CAP = 200
+
+        /** F3 UI policy: pipeline stage to progress percent, strictly increasing. */
+        internal fun stagePercent(stage: PipelineStage): Int = when (stage) {
+            PipelineStage.OPEN -> 10
+            PipelineStage.MANIFESTS -> 25
+            PipelineStage.PLAN -> 40
+            PipelineStage.PATCH -> 55
+            PipelineStage.REBUILD -> 70
+            PipelineStage.CHECK -> 80
+            PipelineStage.KEYS -> 85
+            PipelineStage.SIGN -> 90
+            PipelineStage.PUBLISH -> 95
+        }
     }
 }
 

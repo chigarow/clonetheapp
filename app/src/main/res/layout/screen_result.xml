@@ -51,6 +51,7 @@
             android:layout_marginTop="8dp" android:drawableStart="@drawable/ic_warning" android:drawableTint="?attr/colorError" android:drawablePadding="8dp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
+        <include layout="@layout/view_log_terminal_panel" />
         <com.google.android.material.progressindicator.LinearProgressIndicator
             android:id="@+id/progress_install"
             android:layout_width="match_parent"

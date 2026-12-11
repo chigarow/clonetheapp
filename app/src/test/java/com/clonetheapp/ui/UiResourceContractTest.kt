@@ -110,6 +110,7 @@ class UiResourceContractTest {
             "dialog_key_backup" to setOf("edt_export_passphrase", "btn_export_key", "edt_import_passphrase", "btn_import_key"),
             "dialog_app_picker" to setOf("edt_search", "list_apps", "txt_picker_empty"),
             "row_installed_app" to setOf("img_app_icon", "txt_app_label", "txt_app_subtitle", "txt_app_split_badge"),
+            "view_log_terminal_panel" to setOf("log_terminal", "log_terminal_scroll"),
         )
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder()
@@ -122,6 +123,22 @@ class UiResourceContractTest {
                     ?.substringAfter('/')
             }.toSet()
             assertTrue("$layout missing IDs: ${pinned - actual}", actual.containsAll(pinned))
+        }
+    }
+
+    @Test fun `log terminal panel starts gone and joins both host screens`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val elements = parser.parse(File(resDir, "layout/view_log_terminal_panel.xml")).getElementsByTagName("*")
+        val views = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        val scroll = views.first { it.getAttributeNS(android, "id") == "@+id/log_terminal_scroll" }
+        assertEquals("the panel starts hidden", "gone", scroll.getAttributeNS(android, "visibility"))
+        for (host in listOf("screen_form", "screen_result")) {
+            assertTrue(
+                "$host must include the log terminal panel",
+                File(resDir, "layout/$host.xml").readText().contains("@layout/view_log_terminal_panel"),
+            )
         }
     }
 

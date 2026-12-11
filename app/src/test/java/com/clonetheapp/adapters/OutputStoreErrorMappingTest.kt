@@ -226,7 +226,7 @@ class OutputStoreErrorMappingTest {
                     ) = onResult(InstallOutcome.Success())
                 },
                 output = revokeDuringKeep,
-                runPipeline = { spec, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
+                runPipeline = { spec, _, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
                 ioDispatcher = io,
                 scope = CoroutineScope(main),
             )
@@ -278,7 +278,7 @@ private fun vm(output: OutputStore): CloneViewModel = CloneViewModel(
         ) = onResult(InstallOutcome.Success())
     },
     output = output,
-    runPipeline = { spec, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
+    runPipeline = { spec, _, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) },
     ioDispatcher = Dispatchers.Unconfined,
     scope = CoroutineScope(Dispatchers.Unconfined),
     history = CloneHistoryStore(File.createTempFile("clone-history", ".json")),

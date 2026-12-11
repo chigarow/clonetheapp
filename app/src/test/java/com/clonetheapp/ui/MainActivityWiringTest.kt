@@ -15,6 +15,7 @@ import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.pipeline.CloneSpec
+import com.clonetheapp.core.pipeline.PipelineEvent
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.SourceSummary
 import java.io.File
@@ -90,7 +91,7 @@ class MainActivityWiringTest {
     }
 
     private fun newVm(
-        run: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact,
+        run: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit, (PipelineEvent) -> Unit) -> CloneArtifact,
         scratchRoot: File? = null,
         durableRoot: File? = null,
         releaseArtifact: (CloneArtifact) -> Unit = {},
@@ -128,7 +129,7 @@ class MainActivityWiringTest {
     fun `retained vm keeps the live run and rebinds to the new sink`() {
         val gate = CompletableDeferred<CloneArtifact>()
         var rebindRuns = 0
-        val vm = newVm(run = { _, _, _ -> gate.await() })
+        val vm = newVm(run = { _, _, _, _ -> gate.await() })
         var oldSinkCalls = 0
         vm.onUpdate = { oldSinkCalls++ }
         vm.pickSource()
@@ -138,7 +139,7 @@ class MainActivityWiringTest {
 
         // Simulated configuration change: the SAME VM instance is retained, and the
         // shell rebinds every seam to the new Activity's instances + new sinks.
-        vm.rebind(FakeSaf(), fakeOutput) { _, _, _ ->
+        vm.rebind(FakeSaf(), fakeOutput) { _, _, _, _ ->
             rebindRuns++
             secondRun
         }
@@ -219,7 +220,7 @@ class MainActivityWiringTest {
         val durable = File(outDir, APKS_MEMBERS_PREFIX + "run").apply { mkdirs() }
         val base = File(durable, "base.apk").apply { writeText("b") }
         val archive = CloneArtifact.ApksArchive(File(outDir, "Photos.apks").apply { writeText("a") }, listOf(base))
-        val vm = newVm({ _, _, _ -> archive }, releaseArtifact = ::deleteDurableMembers)
+        val vm = newVm({ _, _, _, _ -> archive }, releaseArtifact = ::deleteDurableMembers)
         vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         assertTrue(vm.state is CloneState.Done)
@@ -234,12 +235,12 @@ class MainActivityWiringTest {
     @Test
     fun `picked source binding survives recreation and drives the next run`() {
         val bindings = mutableListOf<CloneSourceBinding?>()
-        val vm = newVm({ _, binding, _ -> bindings += binding; firstRun })
+        val vm = newVm({ _, binding, _, _ -> bindings += binding; firstRun })
         vm.pickSource() // FakeSaf delivers its own staged file
 
         // Simulated recreation: the retained VM is rebound to new Activity seams.
         // No Activity field carries the source; the binding must already be in the VM.
-        vm.rebind(FakeSaf(), fakeOutput) { _, binding, _ ->
+        vm.rebind(FakeSaf(), fakeOutput) { _, binding, _, _ ->
             bindings += binding
             secondRun
         }
@@ -253,7 +254,7 @@ class MainActivityWiringTest {
     @Test
     fun `installed app choice binds the package identity in the vm`() {
         val bindings = mutableListOf<CloneSourceBinding?>()
-        val vm = newVm({ _, binding, _ -> bindings += binding; firstRun })
+        val vm = newVm({ _, binding, _, _ -> bindings += binding; firstRun })
         vm.chooseInstalled(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         val binding = bindings.single()!!
@@ -301,7 +302,7 @@ class MainActivityWiringTest {
             setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
         }
         val io = QueuingDispatcher()
-        newVm({ _, _, _ -> firstRun }, scratchRoot = cache, io = io)
+        newVm({ _, _, _, _ -> firstRun }, scratchRoot = cache, io = io)
         assertTrue("R3-7: construction (onCreate) must not do disk work", stale.exists())
         io.flush()
         assertFalse("R3-7: the sweep still happens, just off main", stale.exists())
@@ -315,7 +316,7 @@ class MainActivityWiringTest {
             setLastModified(System.currentTimeMillis() - 2 * STALE_RUN_DIR_AGE_MS)
         }
         val io = QueuingDispatcher()
-        newVm({ _, _, _ -> firstRun }, durableRoot = durable, io = io)
+        newVm({ _, _, _, _ -> firstRun }, durableRoot = durable, io = io)
         io.flush()
         assertFalse("A11: a dead process's durable batch is never live", stale.exists())
     }

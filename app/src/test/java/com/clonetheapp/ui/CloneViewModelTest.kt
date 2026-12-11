@@ -20,6 +20,8 @@ import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.container.MemberFacts
 import com.clonetheapp.core.pipeline.CloneSpec
+import com.clonetheapp.core.pipeline.PipelineEvent
+import com.clonetheapp.core.pipeline.PipelineStage
 import com.clonetheapp.domain.CloneEvent
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.CloneStateMachine
@@ -33,6 +35,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -93,9 +96,8 @@ class CloneViewModelTest {
         override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
     }
 
-    private val instantRun: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact = { spec, _, _ ->
-        CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
-    }
+    private val instantRun: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit, (PipelineEvent) -> Unit) -> CloneArtifact =
+        { spec, _, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) }
 
     /** Default expected artifact facts for reconcile tests: signer "aa", version 7. */
     private val expectedFacts: (CloneArtifact) -> ExpectedInstallFacts? = { ExpectedInstallFacts(7, "aa") }
@@ -110,7 +112,7 @@ class CloneViewModelTest {
         releaseArtifact: (CloneArtifact) -> Unit = {},
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         history: HistoryStore = CloneHistoryStore(File.createTempFile("clone-history", ".json")),
-        runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit) -> CloneArtifact = instantRun,
+        runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit, (PipelineEvent) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
         machine = machine,
         saf = saf,
@@ -149,7 +151,7 @@ class CloneViewModelTest {
 
     @Test fun `cancel mid run ignores stale success`() {
         val gate = CompletableDeferred<CloneArtifact>()
-        val vm = vm { _, _, _ -> gate.await() }
+        val vm = vm { _, _, _, _ -> gate.await() }
         vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         assertTrue(vm.state is CloneState.Running || vm.state is CloneState.FormConfirmed)
@@ -163,7 +165,7 @@ class CloneViewModelTest {
         val gate1 = CompletableDeferred<CloneArtifact>()
         val gate2 = CompletableDeferred<CloneArtifact>()
         var active: CompletableDeferred<CloneArtifact> = gate1
-        val vm = vm { _, _, _ -> active.await() }
+        val vm = vm { _, _, _, _ -> active.await() }
         vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false) // run 1, suspended on gate1
         vm.cancel()
@@ -181,7 +183,7 @@ class CloneViewModelTest {
     @Test fun `double submit while a run is active starts exactly one run`() {
         val gate = CompletableDeferred<Unit>()
         var runs = 0
-        val vm = vm { _, _, _ -> runs++; gate.await(); artifact }
+        val vm = vm { _, _, _, _ -> runs++; gate.await(); artifact }
         vm.pickSource()
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
@@ -343,7 +345,7 @@ class CloneViewModelTest {
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
             output = fakeOutput,
-            runPipeline = { spec, binding, _ ->
+            runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
             },
@@ -382,7 +384,7 @@ class CloneViewModelTest {
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
             output = fakeOutput,
-            runPipeline = { spec, binding, _ ->
+            runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
             },
@@ -418,7 +420,7 @@ class CloneViewModelTest {
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
             output = fakeOutput,
-            runPipeline = { spec, binding, _ ->
+            runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
             },
@@ -472,7 +474,7 @@ class CloneViewModelTest {
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
             output = fakeOutput,
-            runPipeline = { spec, binding, _ ->
+            runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
             },
@@ -511,7 +513,7 @@ class CloneViewModelTest {
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
             output = fakeOutput,
-            runPipeline = { spec, binding, _ ->
+            runPipeline = { spec, binding, _, _ ->
                 bindings1 += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
             },
@@ -531,7 +533,7 @@ class CloneViewModelTest {
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
             output = fakeOutput,
-            runPipeline = { spec, binding, _ ->
+            runPipeline = { spec, binding, _, _ ->
                 bindings2 += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
             },
@@ -610,7 +612,7 @@ class CloneViewModelTest {
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
             output = fakeOutput,
-            runPipeline = { spec, binding, _ ->
+            runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
             },
@@ -836,7 +838,7 @@ class CloneViewModelTest {
                 abandons += 1
             }
         }
-        val vm = vm(install = installing, runPipeline = { _, _, _ -> gate.await() })
+        val vm = vm(install = installing, runPipeline = { _, _, _, _ -> gate.await() })
         var updates = 0
         vm.onUpdate = { updates++ }
         vm.pickSource()
@@ -861,7 +863,7 @@ class CloneViewModelTest {
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.install()
         vm.markInstallActionLaunched() // the first render launched the sender
-        vm.rebind(FakeSaf(), fakeOutput) { _, _, _ -> artifact } // simulated recreation
+        vm.rebind(FakeSaf(), fakeOutput) { _, _, _, _ -> artifact } // simulated recreation
 
         assertTrue("the consumed flag must survive recreation inside the retained VM", vm.installActionConsumed)
         assertNull(
@@ -1069,7 +1071,7 @@ class CloneViewModelTest {
                 installedApps = FakeInstalled(),
                 installAdapter = FakeInstall(),
                 output = fakeOutput,
-                runPipeline = { spec, _, onProgress ->
+                runPipeline = { spec, _, onProgress, _ ->
                     progress = onProgress
                     sinkHeld.countDown()
                     releaseRun.await()
@@ -1334,7 +1336,7 @@ class CloneViewModelTest {
         val specs = mutableListOf<CloneSpec>()
         val installing = CapturingInstall()
         val history = RecordingHistory()
-        val vm = vm(install = installing, installed = UpdateInstalled(), history = history) { spec, _, _ ->
+        val vm = vm(install = installing, installed = UpdateInstalled(), history = history) { spec, _, _, _ ->
             specs += spec
             CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
         }
@@ -1742,7 +1744,7 @@ class CloneViewModelTest {
                 machine = machine,
                 installed = GatedFacts(entered, release),
                 ioDispatcher = io.asCoroutineDispatcher(),
-                runPipeline = { spec, _, _ ->
+                runPipeline = { spec, _, _, _ ->
                     specs += spec
                     CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
                 },
@@ -1797,7 +1799,7 @@ class CloneViewModelTest {
             val vm = vm(
                 installed = GatedFacts(entered, release),
                 ioDispatcher = io.asCoroutineDispatcher(),
-                runPipeline = { spec, _, _ ->
+                runPipeline = { spec, _, _, _ ->
                     specs += spec
                     CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
                 },
@@ -1823,7 +1825,7 @@ class CloneViewModelTest {
             val vm = vm(
                 installed = GatedFacts(entered, release),
                 ioDispatcher = io.asCoroutineDispatcher(),
-                runPipeline = { spec, _, _ ->
+                runPipeline = { spec, _, _, _ ->
                     specs += spec
                     CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
                 },
@@ -1850,7 +1852,7 @@ class CloneViewModelTest {
             val vm = vm(
                 installed = GatedFacts(entered, release),
                 ioDispatcher = io.asCoroutineDispatcher(),
-                runPipeline = { spec, _, _ ->
+                runPipeline = { spec, _, _, _ ->
                     specs += spec
                     CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
                 },
@@ -1872,7 +1874,7 @@ class CloneViewModelTest {
     @Test fun `a failed update run never auto installs the next run`() {
         var runs = 0
         val installing = CapturingInstall()
-        val vm = vm(install = installing, installed = UpdateInstalled()) { spec, _, _ ->
+        val vm = vm(install = installing, installed = UpdateInstalled()) { spec, _, _, _ ->
             runs += 1
             if (runs == 1) throw CloneException(ErrorCode.CORRUPT_ARCHIVE, member = "base.apk")
             CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
@@ -2121,7 +2123,7 @@ class CloneViewModelTest {
     }
 
     @Test fun `run failure carries the sanitized capped detail`() {
-        val vm = vm { _, _, _ ->
+        val vm = vm { _, _, _, _ ->
             throw CloneException(
                 ErrorCode.CORRUPT_ARCHIVE,
                 member = "base.apk",
@@ -2138,7 +2140,7 @@ class CloneViewModelTest {
     }
 
     @Test fun `run failure with a blank detail carries null`() {
-        val vm = vm { _, _, _ ->
+        val vm = vm { _, _, _, _ ->
             throw CloneException(ErrorCode.CORRUPT_ARCHIVE, member = "base.apk", detail = " \u0007 ")
         }
         vm.pickSource()
@@ -2172,6 +2174,150 @@ class CloneViewModelTest {
             "ERR_CORRUPT_ARCHIVE\na\u0001b",
             failedBlockText(ErrorCode.CORRUPT_ARCHIVE, null, "a\u0001b", resolve),
         )
+    }
+
+    // --- F3: bounded run log ring + stage events drive the progress bar ---
+
+    private fun CloneViewModel.runToDone(pkg: String = "com.foo2") {
+        pickSource()
+        submit(pkg, "Photos 2", keepOriginalLabel = false)
+        assertTrue("the run must reach Done", state is CloneState.Done)
+        assertTrue("the run must leave a trail", runLogs.isNotEmpty())
+    }
+
+    @Test fun `run log ring keeps the newest two hundred lines in order`() {
+        val vm = vm(
+            runPipeline = { _, _, _, onEvent ->
+                repeat(205) { onEvent(PipelineEvent(PipelineStage.PATCH, member = "m$it")) }
+                artifact
+            },
+        )
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals("the ring is capped", CloneViewModel.RUN_LOG_CAP, vm.runLogs.size)
+        assertTrue("the five oldest lines drop first", vm.runLogs.first().endsWith("PATCH m5"))
+        assertTrue("the newest line stays last", vm.runLogs.last().endsWith("PATCH m204"))
+    }
+
+    @Test fun `a new run log never inherits the previous run`() {
+        var run = 0
+        val vm = vm(
+            runPipeline = { _, _, _, onEvent ->
+                onEvent(PipelineEvent(PipelineStage.PLAN, detail = "run${++run}"))
+                artifact
+            },
+        )
+        vm.runToDone()
+        assertTrue(vm.runLogs.single().endsWith("run1"))
+        vm.cancel()
+        vm.runToDone("com.foo3")
+        assertEquals("the old trail is dropped on the new episode", listOf(true), vm.runLogs.map { it.endsWith("run2") })
+    }
+
+    @Test fun `a cancelled run's late event never lands in the next run log`() {
+        var staleSink: ((PipelineEvent) -> Unit)? = null
+        val hold = CompletableDeferred<CloneArtifact>()
+        var run = 0
+        val vm = vm(
+            runPipeline = { _, _, _, onEvent ->
+                if (run++ == 0) {
+                    staleSink = onEvent
+                    hold.await()
+                }
+                artifact
+            },
+        )
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.cancel()
+        vm.pickSource()
+        vm.submit("com.clone3", "Photos 3", keepOriginalLabel = false)
+        assertEquals(CloneState.Done(artifact, null), vm.state)
+        val settled = vm.runLogs
+        staleSink!!(PipelineEvent(PipelineStage.REBUILD, member = "stale.apk"))
+        assertEquals("a cancelled run's event must land dead", settled, vm.runLogs)
+    }
+
+    @Test fun `run log lines pin timestamp stage member and detail`() {
+        val vm = vm(
+            runPipeline = { _, _, _, onEvent ->
+                onEvent(PipelineEvent(PipelineStage.REBUILD, member = "base.apk", detail = "ok"))
+                artifact
+            },
+        )
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val line = vm.runLogs.single()
+        assertTrue("pinned shape was '$line'", line.matches(Regex("""\d{2}:\d{2}:\d{2} REBUILD base\.apk ok""")))
+    }
+
+    @Test fun `every new episode entry point clears the run log`() {
+        var run = 0
+        val vm = vm(
+            runPipeline = { _, _, _, onEvent ->
+                onEvent(PipelineEvent(PipelineStage.MANIFESTS, detail = "run${++run}"))
+                artifact
+            },
+        )
+        fun seedRun() {
+            if (vm.state !is CloneState.Idle) vm.cancel()
+            vm.runToDone()
+        }
+
+        seedRun()
+        vm.pickApkFile()
+        assertTrue("pickApkFile clears", vm.runLogs.isEmpty())
+
+        seedRun()
+        vm.chooseInstalled(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+        assertTrue("chooseInstalled clears", vm.runLogs.isEmpty())
+
+        seedRun()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertTrue("submit clears", vm.runLogs.isEmpty())
+
+        seedRun()
+        vm.cancel()
+        assertTrue("cancel clears", vm.runLogs.isEmpty())
+
+        seedRun()
+        vm.startUpdate(updateEntry())
+        assertTrue("startUpdate clears", vm.runLogs.isEmpty())
+    }
+
+    @Test fun `stage events drive a monotonic progress on the pinned percent map`() {
+        val expected = mapOf(
+            PipelineStage.OPEN to 10,
+            PipelineStage.MANIFESTS to 25,
+            PipelineStage.PLAN to 40,
+            PipelineStage.PATCH to 55,
+            PipelineStage.REBUILD to 70,
+            PipelineStage.CHECK to 80,
+            PipelineStage.KEYS to 85,
+            PipelineStage.SIGN to 90,
+            PipelineStage.PUBLISH to 95,
+        )
+        for ((stage, pct) in expected) assertEquals("$stage maps to $pct", pct, CloneViewModel.stagePercent(stage))
+        val states = mutableListOf<CloneState>()
+        val vm = vm(
+            // The main hop is unconfined in these tests, so each event posts behind
+            // the running body; yielding lets the queued hop land before the next
+            // event, mirroring the real Default-to-Main hand-off.
+            runPipeline = { _, _, _, onEvent ->
+                onEvent(PipelineEvent(PipelineStage.OPEN)); yield()
+                onEvent(PipelineEvent(PipelineStage.PATCH)); yield()
+                onEvent(PipelineEvent(PipelineStage.PLAN)); yield() // 40 < 55: must never regress the bar
+                onEvent(PipelineEvent(PipelineStage.CHECK)); yield()
+                onEvent(PipelineEvent(PipelineStage.KEYS)); yield()
+                artifact
+            },
+        )
+        vm.onUpdate = { states += vm.state }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        val steps = states.filterIsInstance<CloneState.Running>().distinct()
+        assertEquals(listOf(10, 55, 80, 85), steps.map { it.progressPct })
+        assertEquals(listOf("OPEN", "PATCH", "CHECK", "KEYS"), steps.map { it.stage })
     }
 
     private fun CloneArtifact.outermost(): File = when (this) {

@@ -1,0 +1,18 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/log_terminal_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="200dp"
+        android:layout_marginTop="16dp"
+        android:background="@drawable/bg_log_terminal"
+        android:visibility="gone">
+        <TextView
+            android:id="@+id/log_terminal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="12dp"
+            android:textColor="@color/on_surface"
+            android:textSize="12sp"
+            android:typeface="monospace" />
+    </androidx.core.widget.NestedScrollView>
+</merge>

@@ -5,6 +5,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.NestedScrollView
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -42,6 +43,7 @@ import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.keys.CloneKeyStore
 import com.clonetheapp.core.pipeline.ClonePipeline
 import com.clonetheapp.core.pipeline.CloneSpec
+import com.clonetheapp.core.pipeline.PipelineEvent
 import com.clonetheapp.preflight.InstallPreflight
 import com.clonetheapp.preflight.PreflightInstallAdapter
 import com.clonetheapp.preflight.PreflightProbe
@@ -81,12 +83,14 @@ class MainActivity : AppCompatActivity() {
 
     private val pipeline = ClonePipeline(keyStore = { CloneKeyStore.loadOrCreate(keysDir()) })
 
-    // ponytail: the pipeline exposes no progress callback; wiring reports one
-    // stage boundary before the run. Upgrade = a progress seam in ClonePipeline.
-    private val realRun: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit) -> CloneArtifact =
-        { spec, binding, onProgress ->
+    // F3: the run seam reports coarse progress plus pipeline events; the VM maps
+    // stages to the bar and formats the bounded run log.
+    private val realRun: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit, onEvent: (PipelineEvent) -> Unit) -> CloneArtifact =
+        { spec, binding, onProgress, onEvent ->
             withContext(Dispatchers.Default) {
-                onProgress(getString(R.string.stage_cloning), 15)
+                // Running must engage immediately (keepScreenOn), so report before the run;
+                // the first OPEN event then maps to 10% and the bar climbs from 5%.
+                onProgress(getString(R.string.stage_cloning), 5)
                 // B1: every run owns a unique scratch dir; two runs can never overwrite
                 // each other's staged members. The dir dies with the run (any terminal).
                 val scratch = newRunDir(cacheDir)
@@ -96,7 +100,7 @@ class MainActivity : AppCompatActivity() {
                     val source = binding?.file?.let { ApkSource.FileSource(it) }
                         ?: binding?.installedPackage?.let { pkg -> realInstalled.captureInstalled(pkg, scratch) }
                         ?: throw CloneException(ErrorCode.INPUT_UNREADABLE, member = "source", detail = "no clone source picked")
-                    val artifact = pipeline.run(source, spec, scratch, output.clonesDir(), deviceProfile)
+                    val artifact = pipeline.run(source, spec, scratch, output.clonesDir(), deviceProfile, onEvent)
                     // A1/R3-10: split members live in the scratch that is about to die;
                     // publish signed copies into a run-owned durable dir under cacheDir
                     // (released on Done exit), never the user-visible clones dir.
@@ -277,6 +281,7 @@ class MainActivity : AppCompatActivity() {
             is CloneState.SourceReady -> {
                 form.visibility = View.VISIBLE
                 progress.visibility = View.GONE
+                findViewById<View>(R.id.log_terminal_scroll).visibility = View.GONE
                 if (boundSummary != state.summary) {
                     boundSummary = state.summary
                     findViewById<TextView>(R.id.txt_source_name).text = state.summary.labelBase
@@ -290,14 +295,34 @@ class MainActivity : AppCompatActivity() {
                 form.visibility = View.GONE
                 progress.visibility = View.VISIBLE
                 bindProgress(0, getString(R.string.running))
+                bindRunLog()
             }
             is CloneState.Running -> {
                 form.visibility = View.GONE
                 progress.visibility = View.VISIBLE
                 bindProgress(state.progressPct, state.stage)
+                bindRunLog()
             }
             else -> Unit
         }
+    }
+
+    /**
+     * F3: live terminal on the clone screen. Follows the tail ONLY when the user
+     * is already at the bottom; a scrolled-up reader keeps their position.
+     */
+    private fun bindRunLog() {
+        val scroll = findViewById<NestedScrollView>(R.id.log_terminal_scroll)
+        val atBottom = scroll.scrollY + scroll.height >= scroll.getChildAt(0).height
+        scroll.visibility = View.VISIBLE
+        findViewById<TextView>(R.id.log_terminal).text = vm.runLogs.joinToString("\n")
+        if (atBottom) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    /** F3: the completed run's trail on a result screen; no live updates, no autoscroll. */
+    private fun bindResultRunLog() {
+        findViewById<View>(R.id.log_terminal_scroll).visibility = View.VISIBLE
+        findViewById<TextView>(R.id.log_terminal).text = vm.runLogs.joinToString("\n")
     }
 
     /** Renders ONLY the VM rows; it NEVER calls loadHistory (that would recurse). */
@@ -355,6 +380,8 @@ class MainActivity : AppCompatActivity() {
         installProgress.visibility = View.GONE
         block.visibility = View.GONE
         storage.visibility = View.GONE
+        // F3: reset the terminal; only a result carrying a run trail shows it again.
+        findViewById<View>(R.id.log_terminal_scroll).visibility = View.GONE
         // ponytail: getIdentifier over a generated 42-entry string map; a
         // static when-map is only worth it if lint ever flags this site.
         fun codeText(code: ErrorCode) =
@@ -392,6 +419,7 @@ class MainActivity : AppCompatActivity() {
                     block.visibility = View.VISIBLE
                 }
                 storageCode?.let { storage.text = codeText(it); storage.visibility = View.VISIBLE }
+                if (vm.runLogs.isNotEmpty()) bindResultRunLog()
             }
             is CloneState.Failed -> {
                 title.setText(R.string.result_failed)
@@ -399,6 +427,7 @@ class MainActivity : AppCompatActivity() {
                 artifactView.text = ""
                 block.text = failedBlockText(state.code, state.member, state.detail, ::codeText)
                 block.visibility = View.VISIBLE
+                if (vm.runLogs.isNotEmpty()) bindResultRunLog()
             }
             else -> Unit
         }

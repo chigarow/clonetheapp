@@ -121,7 +121,7 @@ class SplitPipelineIntegrationTest {
             installedApps = installed,
             installAdapter = installer,
             output = store,
-            runPipeline = { _, _, _ -> published }, // the realRun seam, after its durable publish
+            runPipeline = { _, _, _, _ -> published }, // the realRun seam, after its durable publish
             ioDispatcher = Dispatchers.Unconfined,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
