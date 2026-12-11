@@ -1,5 +1,9 @@
 <h1 align="center">clonetheapp</h1>
 
+<p align="center">
+  <img src="logo/logo.jpeg" alt="clonetheapp logo" width="128">
+</p>
+
 <p align="center"><strong>Clone Android apps on-device, fully offline.</strong></p>
 
 clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity, rebuilds each member with correct alignment, re-signs everything with a persistent key, and hands you a installable clone under a new package name. No server, no account, no network.
