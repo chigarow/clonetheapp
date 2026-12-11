@@ -69,6 +69,6 @@ The product requirements live in the frozen spec: `docs/superpowers/specs/2026-1
 
 ## Status
 
-v1.1 delivered. Implemented: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, launcher-entry label rewriting (cloned apps show the custom name in the launcher, matching App info), clone history screen, one-touch clone updates with live update detection, device gate + delivery evidence in `docs/notes/delivery-evidence.md`.
+v1.1 (in delivery). Feature set: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, launcher-entry label rewriting (cloned apps show the custom name in the launcher, matching App info), clone history screen, one-touch clone updates with live update detection, device gate + delivery evidence in `docs/notes/delivery-evidence.md`.
 
 Not implemented: OBB expansion files, encrypted APKM, `permission-tree` apps, split merging, Play distribution, light theme, history backfill for clones created before v1.1 (older clones appear in history only after their next run), reinstall-from-saved (the unwired `SavedArtifactReinstaller` was removed in the 2026-12-09 bug-fix round; no direct reinstaller path ships, and an install-call-site guard test keeps the token rule checkable).
