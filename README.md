@@ -1,9 +1,5 @@
 <h1 align="center">clonetheapp</h1>
 
-<p align="center">
-  <img src="logo/logo.jpeg" alt="clonetheapp logo" width="128">
-</p>
-
 <p align="center"><strong>Clone Android apps on-device, fully offline.</strong></p>
 
 clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity, rebuilds each member with correct alignment, re-signs everything with a persistent key, and hands you a installable clone under a new package name. No server, no account, no network.
@@ -16,7 +12,7 @@ clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity,
 - **One-touch update**: when a source app updates on the device, its clone is marked in the history screen and reinstalls with one tap, reusing the full pipeline and install preflight
 - **Install-ready output**: every member is rebuilt (16 KiB `.so` / 4-byte `resources.arsc` alignment), signed (v2 + v3, plus v1 when needed), and verified before Install, Export or Keep is offered
 - **Re-installable exports**: keep or export clones as flat `.apks` archives that reinstall unchanged (and install in [SAI](https://github.com/Aefyr/SAI))
-- **Lightweight**: Kotlin + coroutines, Material Components `1.14.0` + AppCompat `1.8.0` with their required AndroidX closure, and AOSP `apksig` + `apkzlib` runtime closures only (resolved graph and APK size delta in `docs/notes/delivery-evidence.md`)
+- **Lightweight**: Kotlin + coroutines, Material Components `1.14.0` + AppCompat `1.8.0` with their required AndroidX closure, and AOSP `apksig` + `apkzlib` runtime closures only
 - **Dark-only UI** with auto-suggested names (`com.foo` -> `com.foo2`, "Photos 2") and a keep-screen-on progress screen
 
 ## How it works
@@ -65,10 +61,8 @@ The debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it w
 >
 > Key migration: backups exported by the pre-rebrand build are NOT importable by the renamed app. The at-rest PKCS12 is protected by a fixed local-storage constant that changed with the rebrand (`clonetheapp-local-storage`); keys migrate by direct device transplant, not through backup files.
 
-The product requirements live in the frozen spec: `docs/superpowers/specs/2026-12-08-clonetheapp-spec.md`.
-
 ## Status
 
-v1.1 (in delivery). Feature set: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, launcher-entry label rewriting (cloned apps show the custom name in the launcher, matching App info), clone history screen, one-touch clone updates with live update detection, device gate + delivery evidence in `docs/notes/delivery-evidence.md`.
+v1.1 (in delivery). Feature set: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, launcher-entry label rewriting (cloned apps show the custom name in the launcher, matching App info), clone history screen, one-touch clone updates with live update detection, device gate + delivery evidence.
 
 Not implemented: OBB expansion files, encrypted APKM, `permission-tree` apps, split merging, Play distribution, light theme, history backfill for clones created before v1.1 (older clones appear in history only after their next run), reinstall-from-saved (the unwired `SavedArtifactReinstaller` was removed in the 2026-12-09 bug-fix round; no direct reinstaller path ships, and an install-call-site guard test keeps the token rule checkable).
