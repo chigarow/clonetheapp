@@ -580,12 +580,42 @@ class UiResourceContractTest {
         }
         fun byId(id: String) = elements.first { it.getAttributeNS(android, "id") == "@+id/$id" }
         val banner = byId("banner_result_state")
-        val childIds = (0 until banner.childNodes.length).mapNotNull { index ->
-            (banner.childNodes.item(index) as? org.w3c.dom.Element)
-                ?.getAttributeNS(android, "id")?.removePrefix("@+id/")
-        }.toSet()
-        assertEquals("banner holds ONLY the state title + status icon",
-            setOf("img_result_state", "txt_result_title"), childIds)
+        // Task 12: the hero IS the card; its default (InstallPending) color is colorSurfaceContainer.
+        assertEquals("banner_result_state must be the MaterialCardView hero",
+            "com.google.android.material.card.MaterialCardView", banner.tagName)
+        assertEquals("hero default card color is the InstallPending tone",
+            "?attr/colorSurfaceContainer", banner.getAttributeNS(app, "cardBackgroundColor"))
+        val descendantIds = banner.getElementsByTagName("*").let { nodes ->
+            (0 until nodes.length).mapNotNull { index ->
+                (nodes.item(index) as org.w3c.dom.Element)
+                    .getAttributeNS(android, "id").removePrefix("@+id/").takeIf { it.isNotEmpty() }
+            }.toSet()
+        }
+        assertEquals("hero holds ONLY the state title + status icon",
+            setOf("img_result_state", "txt_result_title"), descendantIds)
+        // Artifact + error lines stay outside the hero (parent chain never enters the banner).
+        for (id in listOf("txt_result_artifact")) {
+            var ancestor = byId(id).parentNode
+            while (ancestor is org.w3c.dom.Element) {
+                assertTrue("$id must stay outside banner_result_state",
+                    ancestor.getAttributeNS(android, "id") != "@+id/banner_result_state")
+                ancestor = ancestor.parentNode
+            }
+        }
+        // renderResult drives the card via setCardBackgroundColor only, mapping the
+        // helper's 0 (InstallPending) to colorSurfaceContainer; setBackgroundColor
+        // would destroy the card shape and must not appear in renderResult.
+        val mainActivity = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+        ).first { it.isFile }.readText()
+        val renderResult = mainActivity.substringAfter("private fun renderResult")
+            .substringBefore("\n    /** Task 8:")
+        assertTrue("renderResult must call setCardBackgroundColor", renderResult.contains("setCardBackgroundColor"))
+        assertTrue("renderResult must map the 0 case to colorSurfaceContainer",
+            renderResult.contains("colorSurfaceContainer"))
+        assertTrue("renderResult must never call setBackgroundColor on the card",
+            !renderResult.contains("setBackgroundColor"))
         // Error lines stay outside the banner with error text color (parent chain never enters the banner).
         for (id in listOf("txt_result_block", "txt_result_storage")) {
             var ancestor = byId(id).parentNode
@@ -606,6 +636,7 @@ class UiResourceContractTest {
         assertEquals("@style/Widget.Material3.Button", byId("btn_install").getAttribute("style"))
         assertEquals("@style/Widget.Material3.Button.TonalButton", byId("btn_keep").getAttribute("style"))
         assertEquals("@style/Widget.Material3.Button.OutlinedButton", byId("btn_export").getAttribute("style"))
+        assertEquals("@style/AppTextButton", byId("btn_new_clone").getAttribute("style"))
         for (id in listOf("btn_install", "btn_keep", "btn_export", "btn_new_clone")) {
             assertEquals("$id must escape the 320dp M3 cap", "@null", byId(id).getAttributeNS(android, "maxWidth"))
         }

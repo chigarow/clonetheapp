@@ -9,7 +9,6 @@ import androidx.core.widget.NestedScrollView
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -67,6 +66,7 @@ import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -622,11 +622,17 @@ class MainActivity : AppCompatActivity() {
         val artifactView = findViewById<TextView>(R.id.txt_result_artifact)
         val installProgress = findViewById<View>(R.id.progress_install)
         val buttons = listOf(R.id.btn_install, R.id.btn_keep, R.id.btn_export).map { findViewById<Button>(it) }
-        // Task 5: banner holds ONLY title + icon; error lines stay outside with colorError.
-        val banner = findViewById<View>(R.id.banner_result_state)
+        // Task 12: hero card holds ONLY title + icon; error lines stay outside with colorError.
+        val banner = findViewById<MaterialCardView>(R.id.banner_result_state)
         val bannerAttr = resultBannerColor(state)
-        banner.setBackgroundColor(
-            if (bannerAttr == 0) Color.TRANSPARENT else MaterialColors.getColor(banner, bannerAttr),
+        // 0 (InstallPending) maps to the card default tone; the plain background setter kills the shape.
+        banner.setCardBackgroundColor(
+            ColorStateList.valueOf(
+                MaterialColors.getColor(
+                    banner,
+                    if (bannerAttr == 0) com.google.android.material.R.attr.colorSurfaceContainer else bannerAttr,
+                ),
+            ),
         )
         val onBannerColor = MaterialColors.getColor(
             banner,
