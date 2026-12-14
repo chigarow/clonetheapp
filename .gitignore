@@ -5,6 +5,8 @@ local.properties
 .DS_Store
 *.iml
 .superpowers/
+.tear/
+.tear-failures/
 
 /docs
 /scripts
