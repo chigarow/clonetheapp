@@ -308,6 +308,42 @@ class UiResourceContractTest {
             views("layout-land/dialog_app_picker.xml").any { it.getAttributeNS(android, "id") == "@+id/btn_picker_cancel" })
     }
 
+    @Test fun `sources and history polish pins`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        fun views(layout: String) = parser.parse(File(resDir, layout)).getElementsByTagName("*").let { elements ->
+            (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        }
+        fun byId(layout: String, id: String) = views(layout).first { it.getAttributeNS(android, "id") == "@+id/$id" }
+        for ((layout, id) in listOf(
+            "layout/screen_history.xml" to "btn_history_back",
+            "layout/screen_history.xml" to "btn_history_clear",
+            "layout/row_history.xml" to "btn_history_update",
+            "layout-land/dialog_app_picker.xml" to "btn_picker_cancel",
+        )) {
+            val button = byId(layout, id)
+            assertEquals("$id must wrap height for 200% font scale", "wrap_content", button.getAttributeNS(android, "layout_height"))
+            assertEquals("$id must keep 48dp touch target", "48dp", button.getAttributeNS(android, "minHeight"))
+        }
+        for ((layout, ids) in mapOf(
+            "layout/screen_sources.xml" to setOf("btn_pick_file", "btn_choose_app", "btn_history"),
+            "layout/screen_form.xml" to setOf("btn_confirm", "btn_cancel", "btn_cancel_run"),
+        )) {
+            for (id in ids) {
+                assertEquals("$id must escape the 320dp M3 cap", "@null", byId(layout, id).getAttributeNS(android, "maxWidth"))
+            }
+        }
+        assertEquals("?attr/selectableItemBackground", views("layout/row_history.xml").first().getAttributeNS(android, "background"))
+        val list = byId("layout/screen_history.xml", "list_history")
+        assertEquals("?attr/colorSurfaceContainer", list.getAttributeNS(android, "background"))
+        assertEquals("@color/outline_variant", list.getAttributeNS(android, "divider"))
+        assertEquals("1dp", list.getAttributeNS(android, "dividerHeight"))
+        assertEquals("?attr/textAppearanceHeadlineSmall", byId("layout/screen_sources.xml", "txt_sources_title").getAttributeNS(android, "textAppearance"))
+        assertEquals("?attr/textAppearanceBodyMedium", byId("layout/screen_sources.xml", "txt_sources_hint").getAttributeNS(android, "textAppearance"))
+        assertTrue("screen_sources colors must go through ?attr only", !File(resDir, "layout/screen_sources.xml").readText().contains("@color/"))
+    }
+
     @Test fun `pinned screen layouts exist`() {
         for (name in listOf("screen_sources", "screen_form", "screen_result", "dialog_key_backup")) {
             assertTrue("layout $name.xml missing", File(resDir, "layout/$name.xml").isFile)

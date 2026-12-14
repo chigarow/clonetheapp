@@ -103,6 +103,7 @@
             android:layout_height="wrap_content"
             android:minHeight="48dp"
             android:layout_marginTop="16dp"
+            android:maxWidth="@null"
             android:text="@string/clone_app"
              />
         <com.google.android.material.button.MaterialButton
@@ -112,6 +113,7 @@
             android:layout_height="wrap_content"
             android:minHeight="48dp"
             android:layout_marginTop="8dp"
+            android:maxWidth="@null"
             android:text="@string/cancel"
              />
         </LinearLayout>
@@ -143,6 +145,7 @@
             android:layout_height="wrap_content"
             android:minHeight="48dp"
             android:layout_marginTop="24dp"
+            android:maxWidth="@null"
             android:text="@string/cancel"
              />
         </LinearLayout>

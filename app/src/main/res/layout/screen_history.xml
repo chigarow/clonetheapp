@@ -15,7 +15,8 @@
             android:id="@+id/btn_history_back"
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
-            android:layout_height="48dp"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:contentDescription="@string/history_back"
             android:minWidth="48dp"
             android:text="@string/history_back" />
@@ -34,7 +35,8 @@
             android:id="@+id/btn_history_clear"
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
-            android:layout_height="48dp"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:contentDescription="@string/history_clear"
             android:minWidth="48dp"
             android:text="@string/history_clear" />
@@ -50,6 +52,7 @@
             android:id="@+id/list_history"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:background="?attr/colorSurfaceContainer"
             android:divider="@color/outline_variant"
             android:dividerHeight="1dp" />
 
