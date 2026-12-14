@@ -101,4 +101,15 @@
     <string name="history_install_pending">install pending</string>
     <string name="history_install_failed">install failed</string>
     <string name="history_update_rejected">Cannot update this clone.</string>
+    <string name="history_search_hint">Search history</string>
+    <string name="history_sort_hint">Sort</string>
+    <string name="history_no_matches">No matches</string>
+    <string name="history_status_update_available">Update available</string>
+    <string-array name="history_sort_options">
+        <item>Most recent</item>
+        <item>Oldest</item>
+        <item>Name A-Z</item>
+        <item>Name Z-A</item>
+        <item>Not installed first</item>
+    </string-array>
 </resources>

@@ -26,6 +26,8 @@ import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import android.text.Editable
+import android.text.TextWatcher
 import com.clonetheapp.R
 import com.clonetheapp.adapters.AndroidInstallAdapter
 import com.clonetheapp.adapters.AndroidKeyBackupManager
@@ -55,6 +57,8 @@ import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -278,6 +282,21 @@ class MainActivity : AppCompatActivity() {
             R.layout.screen_history -> {
                 findViewById<Button>(R.id.btn_history_back).setOnClickListener { vm.closeHistory() }
                 findViewById<Button>(R.id.btn_history_clear).setOnClickListener { confirmClearHistory() }
+                // Seed BEFORE attaching listeners so seeding never retriggers the VM.
+                val search = findViewById<TextInputEditText>(R.id.inp_history_search)
+                search.setText(vm.historyQuery)
+                search.setSelection(search.text?.length ?: 0)
+                search.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: Editable?) { vm.setHistoryQuery(s?.toString().orEmpty()) }
+                })
+                val sort = findViewById<MaterialAutoCompleteTextView>(R.id.spr_history_sort)
+                sort.setSimpleItems(R.array.history_sort_options)
+                sort.setText(resources.getStringArray(R.array.history_sort_options)[vm.historySort.ordinal], false)
+                sort.setOnItemClickListener { _, _, position, _ ->
+                    vm.setHistorySort(HistorySort.entries[position])
+                }
             }
             else -> {
                 findViewById<Button>(R.id.btn_install).setOnClickListener { vm.install() }
@@ -351,7 +370,13 @@ class MainActivity : AppCompatActivity() {
         adapter.submit(rows)
         list.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
         val empty = findViewById<TextView>(R.id.txt_history_empty)
-        empty.text = getString(if (vm.historyLoading) R.string.history_loading else R.string.history_empty)
+        empty.text = getString(
+            when {
+                vm.historyLoading -> R.string.history_loading
+                vm.allRows.isEmpty() -> R.string.history_empty
+                else -> R.string.history_no_matches
+            }
+        )
         empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
     }
 
