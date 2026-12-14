@@ -23,6 +23,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
         <com.google.android.material.card.MaterialCardView
+            android:id="@+id/card_source_summary"
             style="@style/Widget.Material3.CardView.Filled"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -47,6 +48,13 @@
             android:textAppearance="?attr/textAppearanceBodyMedium"
             android:textColor="?attr/colorOnSurfaceVariant"
             android:layout_marginTop="8dp" />
+        <TextView
+            android:id="@+id/txt_output_dir"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:layout_marginTop="8dp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
         <com.google.android.material.textfield.TextInputLayout
@@ -65,6 +73,14 @@
                 android:textColor="?attr/colorOnSurface"
                 android:typeface="monospace" />
         </com.google.android.material.textfield.TextInputLayout>
+        <com.google.android.material.chip.Chip
+            android:id="@+id/chip_suggest_package"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="start"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
+            android:text="@string/suggest_package" />
         <com.google.android.material.textfield.TextInputLayout
             style="@style/AppOutlinedTextInput"
             android:layout_width="match_parent"
@@ -81,8 +97,16 @@
                 android:textColor="?attr/colorOnSurface"
                  />
         </com.google.android.material.textfield.TextInputLayout>
-        <com.google.android.material.checkbox.MaterialCheckBox
-            android:id="@+id/chk_keep_label"
+        <com.google.android.material.chip.Chip
+            android:id="@+id/chip_suggest_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="start"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
+            android:text="@string/suggest_label" />
+        <com.google.android.material.switch.MaterialSwitch
+            android:id="@+id/swt_keep_label"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:minHeight="48dp"

@@ -17,6 +17,7 @@ import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.pipeline.CloneSpec
 import com.clonetheapp.core.pipeline.PipelineEvent
 import com.clonetheapp.domain.CloneState
+import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
 import java.io.File
 import java.nio.file.Files
@@ -407,6 +408,41 @@ class MainActivityWiringTest {
             refreshed.visible().map { it.packageName },
         )
         assertEquals("com.coffee.filters", refreshed.select(1)?.packageName)
+    }
+
+    @Test
+    fun `form validation message is null for a valid clone package`() {
+        assertEquals(null, formValidationMessage("com.foo2", PackageNameValidator::isValidClonePackage))
+    }
+
+    @Test
+    fun `form validation message reports invalid clone packages`() {
+        assertEquals(
+            INVALID_PACKAGE_MESSAGE,
+            formValidationMessage("com.Foo", PackageNameValidator::isValidClonePackage),
+        )
+        assertEquals(
+            INVALID_PACKAGE_MESSAGE,
+            formValidationMessage("android.foo", PackageNameValidator::isValidClonePackage),
+        )
+        assertEquals(
+            INVALID_PACKAGE_MESSAGE,
+            formValidationMessage("", PackageNameValidator::isValidClonePackage),
+        )
+    }
+
+    @Test
+    fun `form switch is read through the CompoundButton seam`() {
+        val source = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue("the switch must be read as a CompoundButton",
+            source.contains("CompoundButton>(R.id.swt_keep_label)"))
+        assertFalse("no CheckBox lookup may remain for the form switch",
+            source.contains("R.id.chk_keep_label"))
+        assertFalse("no findViewById<CheckBox> may remain",
+            source.contains("findViewById<CheckBox>"))
     }
 
     @Test

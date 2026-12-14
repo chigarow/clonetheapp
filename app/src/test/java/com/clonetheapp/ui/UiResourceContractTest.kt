@@ -272,7 +272,7 @@ class UiResourceContractTest {
             "screen_sources" to setOf("toolbar_sources", "search_bar_home", "search_view_home", "chip_group_source", "chip_mode_apps", "chip_mode_files", "group_file_cards", "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty"),
             "screen_history" to setOf("btn_history_back", "txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
             "row_history" to setOf("txt_history_label", "txt_history_subtitle", "txt_history_status", "btn_history_update"),
-            "screen_form" to setOf("txt_form_title", "form_panel", "txt_source_name", "txt_source_pkg", "edt_package", "edt_label", "chk_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run"),
+            "screen_form" to setOf("txt_form_title", "form_panel", "card_source_summary", "txt_source_name", "txt_source_pkg", "txt_output_dir", "edt_package", "chip_suggest_package", "edt_label", "chip_suggest_label", "swt_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run"),
             "screen_result" to setOf("banner_result_state", "img_result_state", "txt_result_title", "txt_result_artifact", "txt_result_block", "txt_result_storage", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
             "dialog_key_backup" to setOf("edt_export_passphrase", "btn_export_key", "edt_import_passphrase", "btn_import_key"),
             "row_installed_app" to setOf("img_app_icon", "txt_app_label", "txt_app_subtitle", "txt_app_split_badge"),
@@ -361,7 +361,7 @@ class UiResourceContractTest {
         val android = "http://schemas.android.com/apk/res/android"
         val material = "com.google.android.material."
         for ((layout, controls) in mapOf(
-            "screen_form" to mapOf("edt_package" to "textfield.TextInputEditText", "edt_label" to "textfield.TextInputEditText", "chk_keep_label" to "checkbox.MaterialCheckBox"),
+            "screen_form" to mapOf("edt_package" to "textfield.TextInputEditText", "edt_label" to "textfield.TextInputEditText", "swt_keep_label" to "switch.MaterialSwitch", "chip_suggest_package" to "chip.Chip", "chip_suggest_label" to "chip.Chip", "card_source_summary" to "card.MaterialCardView"),
             "screen_result" to mapOf("btn_install" to "button.MaterialButton", "btn_keep" to "button.MaterialButton", "btn_export" to "button.MaterialButton"),
         )) {
             val elements = parser.parse(File(resDir, "layout/$layout.xml")).getElementsByTagName("*")
@@ -398,6 +398,47 @@ class UiResourceContractTest {
             for (view in views.filter { it.getAttributeNS(android, "id").substringAfter('/') in setOf("btn_cancel", "btn_cancel_run", "btn_new_clone") }) {
                 assertEquals("@style/AppTextButton", view.getAttribute("style"))
             }
+        }
+    }
+
+    @Test fun `form screen summary card suggestions switch and error pins`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val elements = parser.parse(File(resDir, "layout/screen_form.xml")).getElementsByTagName("*")
+        val views = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        fun byId(id: String) = views.first { it.getAttributeNS(android, "id") == "@+id/$id" }
+        assertEquals("com.google.android.material.card.MaterialCardView", byId("card_source_summary").tagName)
+        // The output-dir line lives inside the summary card.
+        var ancestor = byId("txt_output_dir").parentNode
+        var insideCard = false
+        while (ancestor is org.w3c.dom.Element) {
+            if (ancestor.getAttributeNS(android, "id") == "@+id/card_source_summary") insideCard = true
+            ancestor = ancestor.parentNode
+        }
+        assertTrue("txt_output_dir must live inside card_source_summary", insideCard)
+        assertEquals("com.google.android.material.switch.MaterialSwitch", byId("swt_keep_label").tagName)
+        assertEquals("@string/keep_original_label", byId("swt_keep_label").getAttributeNS(android, "text"))
+        assertEquals("48dp", byId("swt_keep_label").getAttributeNS(android, "minHeight"))
+        assertTrue("chk_keep_label must be gone", views.none { it.getAttributeNS(android, "id") == "@+id/chk_keep_label" })
+        for (chip in listOf("chip_suggest_package", "chip_suggest_label")) {
+            assertEquals(chip, "com.google.android.material.chip.Chip", byId(chip).tagName)
+            assertEquals("$chip 48dp target", "48dp", byId(chip).getAttributeNS(android, "minHeight"))
+        }
+        assertEquals("@string/suggest_package", byId("chip_suggest_package").getAttributeNS(android, "text"))
+        assertEquals("@string/suggest_label", byId("chip_suggest_label").getAttributeNS(android, "text"))
+        for (id in listOf("edt_package", "edt_label")) {
+            val container = byId(id).parentNode as org.w3c.dom.Element
+            assertEquals("$id outlined container", "@style/AppOutlinedTextInput", container.getAttribute("style"))
+        }
+        assertEquals("?attr/colorError", byId("txt_form_error").getAttributeNS(android, "textColor"))
+        for (id in listOf("btn_confirm", "btn_cancel")) {
+            assertEquals("$id 48dp CTA", "48dp", byId(id).getAttributeNS(android, "minHeight"))
+            assertEquals("$id escapes the 320dp M3 cap", "@null", byId(id).getAttributeNS(android, "maxWidth"))
+        }
+        val strings = values("strings.xml")
+        for (name in listOf("suggest_package", "suggest_label", "output_dir_line")) {
+            assertTrue("strings.xml missing $name", strings.contains("name=\"$name\""))
         }
     }
 

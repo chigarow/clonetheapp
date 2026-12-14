@@ -23,7 +23,7 @@ import android.view.WindowManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
-import android.widget.CheckBox
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.ListView
@@ -322,6 +322,30 @@ class MainActivity : AppCompatActivity() {
                 findViewById<Button>(R.id.btn_confirm).setOnClickListener { confirmForm() }
                 findViewById<Button>(R.id.btn_cancel).setOnClickListener { vm.cancel() }
                 findViewById<Button>(R.id.btn_cancel_run).setOnClickListener { vm.cancel() }
+                // Suggestion chips refill from the state-machine suggestions, which
+                // are PackageNameGenerator/labelBase outputs for the current source.
+                findViewById<View>(R.id.chip_suggest_package).setOnClickListener {
+                    (vm.state as? CloneState.SourceReady)?.let { ready ->
+                        findViewById<EditText>(R.id.edt_package).setText(ready.suggestedPackage)
+                    }
+                }
+                findViewById<View>(R.id.chip_suggest_label).setOnClickListener {
+                    (vm.state as? CloneState.SourceReady)?.let { ready ->
+                        findViewById<EditText>(R.id.edt_label).setText(ready.suggestedLabel)
+                    }
+                }
+                findViewById<EditText>(R.id.edt_package).addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: Editable?) {
+                        val message = formValidationMessage(
+                            s?.toString().orEmpty(),
+                            PackageNameValidator::isValidClonePackage,
+                        )
+                        findViewById<TextView>(R.id.txt_form_error).text = message ?: ""
+                        findViewById<Button>(R.id.btn_confirm).isEnabled = message == null
+                    }
+                })
             }
             R.layout.screen_history -> {
                 vm.onHistoryMessage = { notice ->
@@ -459,9 +483,11 @@ class MainActivity : AppCompatActivity() {
                     boundSummary = state.summary
                     findViewById<TextView>(R.id.txt_source_name).text = state.summary.labelBase
                     findViewById<TextView>(R.id.txt_source_pkg).text = state.summary.originalPackage
+                    findViewById<TextView>(R.id.txt_output_dir).text =
+                        getString(R.string.output_dir_line, output.clonesDir().absolutePath)
                     findViewById<EditText>(R.id.edt_package).setText(state.suggestedPackage)
                     findViewById<EditText>(R.id.edt_label).setText(state.suggestedLabel)
-                    findViewById<CheckBox>(R.id.chk_keep_label).isChecked = false
+                    findViewById<CompoundButton>(R.id.swt_keep_label).isChecked = false
                 }
             }
             is CloneState.FormConfirmed -> {
@@ -551,9 +577,10 @@ class MainActivity : AppCompatActivity() {
     private fun confirmForm() {
         val pkg = findViewById<EditText>(R.id.edt_package).text.toString().trim()
         val label = findViewById<EditText>(R.id.edt_label).text.toString().trim()
-        val keep = findViewById<CheckBox>(R.id.chk_keep_label).isChecked
-        if (!PackageNameValidator.isValidClonePackage(pkg)) {
-            findViewById<TextView>(R.id.txt_form_error).text = getString(R.string.invalid_package)
+        val keep = findViewById<CompoundButton>(R.id.swt_keep_label).isChecked
+        val message = formValidationMessage(pkg, PackageNameValidator::isValidClonePackage)
+        if (message != null) {
+            findViewById<TextView>(R.id.txt_form_error).text = message
             return
         }
         findViewById<TextView>(R.id.txt_form_error).text = ""
@@ -812,6 +839,14 @@ internal fun platformInstalledFacts(context: Context, clonePackage: String): Ins
  */
 internal fun installLaunchAction(state: CloneState, consumed: Boolean): android.content.IntentSender? =
     if (state is CloneState.InstallPending && !consumed) state.intentSender else null
+
+/** Task 10: inline form error text (mirrors R.string.invalid_package). */
+internal const val INVALID_PACKAGE_MESSAGE =
+    "Package must look like com.example.app (lowercase labels, digits, underscores)."
+
+/** Task 10: pure inline validation; null means the clone package passes [validator]. */
+internal fun formValidationMessage(pkg: String, validator: (String) -> Boolean): String? =
+    if (validator(pkg.trim())) null else INVALID_PACKAGE_MESSAGE
 
 /** Task 5: the install spinner shows ONLY in InstallPending; renderResult's single write goes through this. */
 internal fun installProgressVisible(state: CloneState): Boolean = state is CloneState.InstallPending

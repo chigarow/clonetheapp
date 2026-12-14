@@ -26,6 +26,9 @@
     <string name="clone_app">Clone app</string>
     <string name="cancel">Cancel</string>
     <string name="invalid_package">Package must look like com.example.app (lowercase labels, digits, underscores).</string>
+    <string name="suggest_package">Suggest package</string>
+    <string name="suggest_label">Suggest label</string>
+    <string name="output_dir_line">Output folder: %1$s</string>
     <string name="running">Cloning...</string>
     <string name="stage_line">%1$s ... %2$d%%</string>
     <string name="installing">Installing clone...</string>
