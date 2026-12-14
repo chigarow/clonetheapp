@@ -540,6 +540,24 @@ class MainActivityWiringTest {
     }
 
     @Test
+    fun `picker row subtitle formats packageName and versionName`() {
+        val source = mainActivitySource()
+        val getView = sourceBlock(
+            source,
+            "override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {",
+        )
+        val normalized = getView.replace(Regex("\\s+"), " ")
+        assertTrue(
+            "row subtitle must format packageName and entry.versionName with app_subtitle_versioned",
+            normalized.contains(
+                "txt_app_subtitle).text = entry.versionName?.let { " +
+                    "context.getString(R.string.app_subtitle_versioned, entry.packageName, it) } " +
+                    "?: entry.packageName",
+            ),
+        )
+    }
+
+    @Test
     fun `form validation message is null for a valid clone package`() {
         assertEquals(null, formValidationMessage("com.foo2", PackageNameValidator::isValidClonePackage))
     }

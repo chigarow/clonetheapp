@@ -57,4 +57,19 @@ class AppPickerModelTest {
         model.query = "z"
         assertNull(model.select(1))
     }
+
+    @Test
+    fun `non-null versionName survives the picker model`() {
+        val versioned = AppEntry(
+            label = "Coffee",
+            packageName = "com.coffee",
+            isSplit = false,
+            versionName = "v2.4.1",
+        )
+        val model = AppPickerModel(listOf(versioned))
+        assertEquals("v2.4.1", model.visible().single().versionName)
+        assertEquals("v2.4.1", model.select(0)?.versionName)
+        model.query = "cof"
+        assertEquals("v2.4.1", model.select(0)?.versionName)
+    }
 }
