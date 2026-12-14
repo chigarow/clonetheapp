@@ -407,6 +407,31 @@ class CloneViewModel(
     var historyLoading: Boolean = false
         private set
 
+    /** Unfiltered rows from the last completed load; query/sort refilter these in memory. */
+    private var allRowsCache: List<HistoryRowModel> = emptyList()
+
+    val allRows: List<HistoryRowModel> get() = allRowsCache
+
+    private var historyQueryValue: String = ""
+
+    val historyQuery: String get() = historyQueryValue
+
+    private var historySortValue: HistorySort = HistorySort.Recent
+
+    val historySort: HistorySort get() = historySortValue
+
+    fun setHistoryQuery(query: String) {
+        historyQueryValue = query
+        historyRows = filterRows(allRowsCache, historyQueryValue, historySortValue)
+        onUpdate?.invoke()
+    }
+
+    fun setHistorySort(sort: HistorySort) {
+        historySortValue = sort
+        historyRows = filterRows(allRowsCache, historyQueryValue, historySortValue)
+        onUpdate?.invoke()
+    }
+
     /** Bumped on main by EVERY load and clear, so an in-flight load lands dead. */
     private var historyLoadGen = 0L
 
@@ -451,7 +476,8 @@ class CloneViewModel(
                 )
                 scope.launch {
                     if (disposed || historyLoadGen != gen) return@launch
-                    historyRows = rows
+                    allRowsCache = rows
+                    historyRows = filterRows(rows, historyQueryValue, historySortValue)
                     historyLoading = false
                     onUpdate?.invoke()
                 }

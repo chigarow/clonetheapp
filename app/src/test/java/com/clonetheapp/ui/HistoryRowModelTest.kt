@@ -93,6 +93,138 @@ class HistoryRowModelTest {
         assertEquals("the badge is live-only, not install-status gated", HistoryStatus.UpdateAvailable, row.status)
     }
 
+    private fun filterRow(
+        clone: String,
+        original: String = "com.foo",
+        originalLabel: String = "Original",
+        displayLabel: String = "Clone",
+        status: HistoryStatus = HistoryStatus.UpToDate,
+        updatedAt: Long = 1L,
+    ) = HistoryRowModel(
+        entry = HistoryEntry(
+            clonePackage = clone,
+            originalPackage = original,
+            originalLabel = originalLabel,
+            labelLiteral = null,
+            keepOriginalLabel = true,
+            sourceKind = "installed",
+            sourceVersionCode = null,
+            createdAtMs = updatedAt,
+            updatedAtMs = updatedAt,
+            lastInstall = "none",
+        ),
+        status = status,
+        displayLabel = displayLabel,
+        sourceVersionCode = null,
+    )
+
+    @Test fun `filter matches by display label`() {
+        val rows = listOf(
+            filterRow(clone = "com.a2", displayLabel = "Photos Clone"),
+            filterRow(clone = "com.b2", displayLabel = "Music Clone"),
+        )
+        assertEquals(listOf("com.a2"), filterRows(rows, "photos", HistorySort.Recent).map { it.entry.clonePackage })
+    }
+
+    @Test fun `filter matches by clone package`() {
+        val rows = listOf(
+            filterRow(clone = "com.foo2", displayLabel = "Photos Clone"),
+            filterRow(clone = "com.bar2", displayLabel = "Music Clone"),
+        )
+        assertEquals(listOf("com.foo2"), filterRows(rows, "foo2", HistorySort.Recent).map { it.entry.clonePackage })
+    }
+
+    @Test fun `filter match is case-insensitive and trims the query`() {
+        val rows = listOf(
+            filterRow(clone = "com.a2", displayLabel = "Photos Clone"),
+            filterRow(clone = "com.b2", displayLabel = "Music Clone"),
+        )
+        assertEquals(listOf("com.a2"), filterRows(rows, "  pHoToS  ", HistorySort.Recent).map { it.entry.clonePackage })
+    }
+
+    @Test fun `blank query returns all rows`() {
+        val rows = listOf(
+            filterRow(clone = "com.a2", updatedAt = 3L),
+            filterRow(clone = "com.b2", updatedAt = 2L),
+            filterRow(clone = "com.c2", updatedAt = 1L),
+        )
+        assertEquals(rows.map { it.entry.clonePackage }, filterRows(rows, "   ", HistorySort.Recent).map { it.entry.clonePackage })
+    }
+
+    @Test fun `query with no matches returns empty`() {
+        val rows = listOf(filterRow(clone = "com.a2", displayLabel = "Photos Clone"))
+        assertEquals(emptyList<HistoryRowModel>(), filterRows(rows, "zzzz", HistorySort.Recent))
+    }
+
+    @Test fun `sort by name ascending`() {
+        val rows = listOf(
+            filterRow(clone = "com.b2", displayLabel = "banana"),
+            filterRow(clone = "com.a2", displayLabel = "Apple"),
+            filterRow(clone = "com.c2", displayLabel = "cherry"),
+        )
+        assertEquals(
+            listOf("Apple", "banana", "cherry"),
+            filterRows(rows, "", HistorySort.NameAz).map { it.displayLabel },
+        )
+    }
+
+    @Test fun `sort by name descending`() {
+        val rows = listOf(
+            filterRow(clone = "com.b2", displayLabel = "banana"),
+            filterRow(clone = "com.a2", displayLabel = "Apple"),
+            filterRow(clone = "com.c2", displayLabel = "cherry"),
+        )
+        assertEquals(
+            listOf("cherry", "banana", "Apple"),
+            filterRows(rows, "", HistorySort.NameZa).map { it.displayLabel },
+        )
+    }
+
+    @Test fun `sort by oldest first`() {
+        val rows = listOf(
+            filterRow(clone = "com.a2", updatedAt = 30L),
+            filterRow(clone = "com.b2", updatedAt = 10L),
+            filterRow(clone = "com.c2", updatedAt = 20L),
+        )
+        assertEquals(
+            listOf("com.b2", "com.c2", "com.a2"),
+            filterRows(rows, "", HistorySort.Oldest).map { it.entry.clonePackage },
+        )
+    }
+
+    @Test fun `sort by status puts not installed first and up to date last`() {
+        val rows = listOf(
+            filterRow(clone = "com.up2date", status = HistoryStatus.UpToDate, updatedAt = 100L),
+            filterRow(clone = "com.notupdatable", status = HistoryStatus.NotUpdatable, updatedAt = 90L),
+            filterRow(clone = "com.sourcemissing", status = HistoryStatus.SourceMissing, updatedAt = 80L),
+            filterRow(clone = "com.update", status = HistoryStatus.UpdateAvailable, updatedAt = 70L),
+            filterRow(clone = "com.notinstalledold", status = HistoryStatus.NotInstalled, updatedAt = 10L),
+            filterRow(clone = "com.notinstallednew", status = HistoryStatus.NotInstalled, updatedAt = 20L),
+        )
+        val sorted = filterRows(rows, "", HistorySort.Status)
+        assertEquals(HistoryStatus.NotInstalled, sorted.first().status)
+        assertEquals(HistoryStatus.UpToDate, sorted.last().status)
+        assertEquals(
+            listOf(
+                "com.notinstallednew", "com.notinstalledold", "com.update",
+                "com.sourcemissing", "com.notupdatable", "com.up2date",
+            ),
+            sorted.map { it.entry.clonePackage },
+        )
+    }
+
+    @Test fun `sort by recent orders by updated desc`() {
+        val rows = listOf(
+            filterRow(clone = "com.a2", updatedAt = 10L),
+            filterRow(clone = "com.b2", updatedAt = 30L),
+            filterRow(clone = "com.c2", updatedAt = 20L),
+        )
+        assertEquals(
+            listOf("com.b2", "com.c2", "com.a2"),
+            filterRows(rows, "", HistorySort.Recent).map { it.entry.clonePackage },
+        )
+    }
+
     @Test fun `entries keep their store order`() {
         val built = buildRows(
             entries = listOf(

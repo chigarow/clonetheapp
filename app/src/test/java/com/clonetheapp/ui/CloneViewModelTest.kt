@@ -2023,6 +2023,16 @@ class CloneViewModelTest {
             versions[packageName]?.let { InstalledPackageFacts(it, "aa") }
     }
 
+    /** Counting facts fake: proves a query change never reloads live facts. */
+    private class CountingInstalled(private val versions: Map<String, Long>) : InstalledAppsAdapter {
+        @Volatile var factsCalls = 0
+        override fun listInstalled(): List<AppEntry> = error("history rows must never use listInstalled")
+        override fun packageFacts(packageName: String): InstalledPackageFacts? {
+            factsCalls += 1
+            return versions[packageName]?.let { InstalledPackageFacts(it, "aa") }
+        }
+    }
+
     private class ThrowingPm : InstalledAppsAdapter {
         override fun listInstalled(): List<AppEntry> = error("history rows must never use listInstalled")
         override fun packageFacts(packageName: String): InstalledPackageFacts? =
@@ -2131,6 +2141,30 @@ class CloneViewModelTest {
         versions["com.foo"] = 9L
         vm.loadHistory()
         assertEquals("every open re-reads the live versions", HistoryStatus.UpdateAvailable, vm.historyRows.single().status)
+    }
+
+    @Test fun `changing the query refilters cached rows without reloading facts`() {
+        val installed = CountingInstalled(
+            mapOf("com.foo" to 9L, "com.foo2" to 7L, "com.bar" to 9L, "com.bar2" to 7L),
+        )
+        val history = ListingHistory(
+            listOf(
+                updateEntry(),
+                updateEntry(clone = "com.bar2", original = "com.bar", originalLabel = "Music", labelLiteral = "Music 2"),
+            ),
+        )
+        val vm = vm(installed = installed, history = history)
+        vm.loadHistory()
+        assertEquals(2, vm.historyRows.size)
+        val callsAfterLoad = installed.factsCalls
+        assertTrue("the load must read live facts", callsAfterLoad > 0)
+
+        vm.setHistoryQuery("photos")
+
+        assertEquals("photos", vm.historyQuery)
+        assertEquals(listOf("com.foo2"), vm.historyRows.map { it.entry.clonePackage })
+        assertEquals("the unfiltered cache keeps every row", 2, vm.allRows.size)
+        assertEquals("a query change must not reload facts", callsAfterLoad, installed.factsCalls)
     }
 
     @Test fun `show history clears when the state leaves idle`() {

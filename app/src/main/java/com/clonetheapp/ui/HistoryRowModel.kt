@@ -45,3 +45,38 @@ fun buildRows(
         sourceVersionCode = sourceVersion,
     )
 }
+
+enum class HistorySort { Recent, Oldest, NameAz, NameZa, Status }
+
+/** Pure search + sort over cached rows; every sort is stable for equal keys. */
+fun filterRows(rows: List<HistoryRowModel>, query: String, sort: HistorySort): List<HistoryRowModel> {
+    val q = query.trim().lowercase()
+    val filtered = if (q.isEmpty()) {
+        rows
+    } else {
+        rows.filter { row ->
+            row.displayLabel.lowercase().contains(q) ||
+                row.entry.originalLabel.lowercase().contains(q) ||
+                row.entry.clonePackage.lowercase().contains(q) ||
+                row.entry.originalPackage.lowercase().contains(q)
+        }
+    }
+    return when (sort) {
+        HistorySort.Recent -> filtered.sortedByDescending { it.entry.updatedAtMs }
+        HistorySort.Oldest -> filtered.sortedBy { it.entry.updatedAtMs }
+        HistorySort.NameAz -> filtered.sortedBy { it.displayLabel.lowercase() }
+        HistorySort.NameZa -> filtered.sortedByDescending { it.displayLabel.lowercase() }
+        HistorySort.Status -> filtered.sortedWith(
+            compareBy<HistoryRowModel> { statusPriority(it.status) }
+                .thenByDescending { it.entry.updatedAtMs },
+        )
+    }
+}
+
+private fun statusPriority(status: HistoryStatus): Int = when (status) {
+    HistoryStatus.NotInstalled -> 0
+    HistoryStatus.UpdateAvailable -> 1
+    HistoryStatus.SourceMissing -> 2
+    HistoryStatus.NotUpdatable -> 3
+    HistoryStatus.UpToDate -> 4
+}
