@@ -549,13 +549,44 @@ class CloneViewModel(
     }
 
     /**
+     * Deletes entries through the chained writer, then removes each orphaned
+     * stored artifact (refcounted by filename against the entries that remain),
+     * and reloads on main after the write. Deleting the reinstalling package
+     * aborts its episode on main first.
+     */
+    fun deleteHistoryEntries(clonePackages: Set<String>) {
+        val inFlight = inFlightPackage
+        if (reinstallInFlight && inFlight != null && inFlight in clonePackages) {
+            abortReinstallEpisode(installGeneration)
+        }
+        val deleteJob = launchHistoryWrite {
+            val removed = history.list().filter { it.clonePackage in clonePackages }
+            for (clonePackage in clonePackages) history.remove(clonePackage)
+            val surviving = history.list().mapNotNull { it.artifactFile }.toSet()
+            for (name in removed.mapNotNull { it.artifactFile }.distinct()) {
+                if (name !in surviving) output.deleteStoredArtifact(name)
+            }
+        }
+        scope.launch {
+            deleteJob.join()
+            if (disposed) return@launch
+            loadHistory()
+        }
+    }
+
+    /**
      * Clears through the chained writer, then issues the reload as a MAIN POST
      * after the clear job completes (never from inside the clear block: that
      * would self-join the writer and let a queued upsert resurrect an entry).
+     * Aborts any live reinstall episode and wipes every stored artifact.
      */
     fun clearHistory() {
+        abortReinstallEpisode(installGeneration)
         historyLoadGen += 1
-        val clearJob = launchHistoryWrite { history.clear() }
+        val clearJob = launchHistoryWrite {
+            history.clear()
+            output.clearStoredArtifacts()
+        }
         scope.launch {
             clearJob.join()
             if (disposed) return@launch
@@ -990,6 +1021,8 @@ class CloneViewModel(
         clearRunLogs()
         runGeneration += 1
         val gen = runGeneration
+        // A new run invalidates a live reinstall episode (the abort owns the bump).
+        abortReinstallEpisode(installGeneration)
         activeSpec = spec
         storageError = null
         // A new run owns a fresh claim; the auto hop consumes the armed flag exactly once.
