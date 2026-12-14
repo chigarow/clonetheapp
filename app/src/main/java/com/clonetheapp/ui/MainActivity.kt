@@ -33,6 +33,7 @@ import com.clonetheapp.adapters.AndroidInstallAdapter
 import com.clonetheapp.adapters.AndroidKeyBackupManager
 import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.AndroidOutputStore
+import com.clonetheapp.adapters.HistoryStatus
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstalledPackageFacts
 import com.clonetheapp.adapters.PackageInstalledAppsAdapter
@@ -57,6 +58,7 @@ import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.Dispatchers
@@ -129,6 +131,7 @@ class MainActivity : AppCompatActivity() {
     private var boundSummary: SourceSummary? = null
 
     private val installRequestCode = 4001
+    private val reinstallRequestCode = 4002
 
     /** History is Idle-only UI: back returns to Sources and never exits the app there. */
     private val historyBack = object : OnBackPressedCallback(false) {
@@ -169,6 +172,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         // A3: only a genuine finish tears the retained VM down; a configuration
         // change keeps the live run and install across recreation.
+        vm.onHistoryMessage = null
         if (!isChangingConfigurations) vm.dispose()
         super.onDestroy()
     }
@@ -190,6 +194,7 @@ class MainActivity : AppCompatActivity() {
                 // F2 (round 2): only routing here; staging + mining run on the VM's io dispatcher.
                 vm.onPickDelivered(data?.data)
             }
+            reinstallRequestCode -> Unit // result ignored; outcome arrives via adapter broadcast
             // Install sender result (OK/cancel) carries NO install truth: the
             // typed outcome comes only from the adapter's status callback (T12).
         }
@@ -280,6 +285,38 @@ class MainActivity : AppCompatActivity() {
                 findViewById<Button>(R.id.btn_cancel_run).setOnClickListener { vm.cancel() }
             }
             R.layout.screen_history -> {
+                vm.onHistoryMessage = { notice ->
+                    val anchor = findViewById<View>(android.R.id.content)
+                    when (notice) {
+                        is HistoryNotice.Unavailable -> Snackbar.make(
+                            anchor,
+                            R.string.history_reinstall_unavailable,
+                            Snackbar.LENGTH_LONG,
+                        ).setAction(R.string.history_delete_entry) {
+                            vm.deleteHistoryEntries(setOf(notice.entry.clonePackage))
+                        }.show()
+                        is HistoryNotice.ReinstallStarted -> Snackbar.make(
+                            anchor,
+                            R.string.history_reinstall_started,
+                            Snackbar.LENGTH_LONG,
+                        ).show()
+                        is HistoryNotice.UserAction -> notice.sender?.let { sender ->
+                            vm.markReinstallSenderConsumed()
+                            runCatching {
+                                startIntentSenderForResult(sender, reinstallRequestCode, null, 0, 0, 0)
+                            }.onFailure { vm.reinstallUserActionLaunchFailed() }
+                        }
+                        is HistoryNotice.ReinstallFailed -> {
+                            val code = notice.code
+                            val text = if (code != null && lookupErrorId("err_${code.name}") != null) {
+                                errorCodeText(code.name, ::lookupErrorId) { id -> getString(id) }
+                            } else {
+                                getString(R.string.history_reinstall_failed)
+                            }
+                            Snackbar.make(anchor, text, Snackbar.LENGTH_LONG).show()
+                        }
+                    }
+                }
                 findViewById<Button>(R.id.btn_history_back).setOnClickListener { vm.closeHistory() }
                 findViewById<Button>(R.id.btn_history_clear).setOnClickListener { confirmClearHistory() }
                 // Seed BEFORE attaching listeners so seeding never retriggers the VM.
@@ -367,7 +404,12 @@ class MainActivity : AppCompatActivity() {
             vm.closeHistory()
             vm.startUpdate(entry)
         }.also { list.adapter = it }
-        adapter.submit(rows)
+        adapter.submit(rows, vm.reinstallActive)
+        list.setOnItemClickListener { _, _, position, _ ->
+            if (list.checkedItemCount == 0 && rows[position].status == HistoryStatus.NotInstalled) {
+                vm.reinstall(rows[position].entry)
+            }
+        }
         list.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
         val empty = findViewById<TextView>(R.id.txt_history_empty)
         empty.text = getString(

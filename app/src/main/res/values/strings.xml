@@ -105,6 +105,10 @@
     <string name="history_sort_hint">Sort</string>
     <string name="history_no_matches">No matches</string>
     <string name="history_status_update_available">Update available</string>
+    <string name="history_reinstall_started">Reinstalling…</string>
+    <string name="history_reinstall_failed">Install did not complete</string>
+    <string name="history_reinstall_unavailable">Stored clone file is unavailable.</string>
+    <string name="history_delete_entry">Delete entry</string>
     <string-array name="history_sort_options">
         <item>Most recent</item>
         <item>Oldest</item>

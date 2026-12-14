@@ -3,6 +3,7 @@ package com.clonetheapp.ui
 import com.clonetheapp.adapters.HistoryEntry
 import com.clonetheapp.adapters.HistoryStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** Task 4: pure row builder; live versions gate the badge, stored history never does. */
@@ -223,6 +224,32 @@ class HistoryRowModelTest {
             listOf("com.b2", "com.c2", "com.a2"),
             filterRows(rows, "", HistorySort.Recent).map { it.entry.clonePackage },
         )
+    }
+
+    @Test fun `status pill attr for not installed is secondary container`() {
+        assertEquals(
+            com.google.android.material.R.attr.colorSecondaryContainer,
+            statusPillAttr(HistoryStatus.NotInstalled),
+        )
+    }
+
+    @Test fun `status pill attr for update available is primary container`() {
+        assertEquals(
+            com.google.android.material.R.attr.colorPrimaryContainer,
+            statusPillAttr(HistoryStatus.UpdateAvailable),
+        )
+    }
+
+    @Test fun `status pill attr for up to date is null`() {
+        assertNull(statusPillAttr(HistoryStatus.UpToDate))
+    }
+
+    @Test fun `status pill attr for source missing is null`() {
+        assertNull(statusPillAttr(HistoryStatus.SourceMissing))
+    }
+
+    @Test fun `status pill attr for not updatable is null`() {
+        assertNull(statusPillAttr(HistoryStatus.NotUpdatable))
     }
 
     @Test fun `entries keep their store order`() {

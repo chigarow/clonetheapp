@@ -46,6 +46,13 @@ fun buildRows(
     )
 }
 
+/** Container attr for the status pill, or null for plain statuses. */
+fun statusPillAttr(status: HistoryStatus): Int? = when (status) {
+    HistoryStatus.NotInstalled -> com.google.android.material.R.attr.colorSecondaryContainer
+    HistoryStatus.UpdateAvailable -> com.google.android.material.R.attr.colorPrimaryContainer
+    else -> null
+}
+
 enum class HistorySort { Recent, Oldest, NameAz, NameZa, Status }
 
 /** Pure search + sort over cached rows; every sort is stable for equal keys. */
