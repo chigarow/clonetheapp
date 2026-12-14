@@ -137,8 +137,10 @@ class MainActivity : AppCompatActivity() {
     private var historyActionMode: ActionMode? = null
     private var lastHistoryRows: List<HistoryRowModel>? = null
 
-    private val installRequestCode = 4001
-    private val reinstallRequestCode = 4002
+    companion object {
+        internal const val installRequestCode = 4001
+        internal const val reinstallRequestCode = 4006
+    }
 
     /** History is Idle-only UI: back returns to Sources and never exits the app there. */
     private val historyBack = object : OnBackPressedCallback(false) {
@@ -192,18 +194,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        when (requestCode) {
+        when (requestRoute(requestCode)) {
             // Task 7: routing only; the pending import lives in the retained VM.
-            AndroidKeyBackupManager.REQUEST_PICK_BACKUP -> vm.onKeyBackupPicked(data?.data)
-            AndroidOutputStore.REQUEST_EXPORT -> output.onExportPicked(data?.data)
-            AndroidOutputStore.REQUEST_TREE -> output.onTreePicked(data?.data)
-            SafSourceAdapter.REQUEST_PICK_APK -> {
+            RequestRoute.KeyBackup -> vm.onKeyBackupPicked(data?.data)
+            RequestRoute.Export -> output.onExportPicked(data?.data)
+            RequestRoute.OutputTree -> output.onTreePicked(data?.data)
+            RequestRoute.PickApk -> {
                 // F2 (round 2): only routing here; staging + mining run on the VM's io dispatcher.
                 vm.onPickDelivered(data?.data)
             }
-            reinstallRequestCode -> Unit // result ignored; outcome arrives via adapter broadcast
+            RequestRoute.ReinstallConfirm -> Unit // result ignored; outcome arrives via adapter broadcast
             // Install sender result (OK/cancel) carries NO install truth: the
             // typed outcome comes only from the adapter's status callback (T12).
+            RequestRoute.Install, RequestRoute.Unknown -> Unit
         }
     }
 
@@ -753,4 +756,17 @@ internal fun newRunDir(cacheDir: File): File =
 internal fun errorCodeText(codeName: String, lookup: (String) -> Int?, resolve: (Int) -> String): String {
     val id = lookup("err_$codeName")
     return if (id == null || id == 0) codeName else resolve(id)
+}
+
+/** Task 1: pure activity-result routing; every result code maps to exactly one route. */
+internal enum class RequestRoute { Install, KeyBackup, OutputTree, Export, PickApk, ReinstallConfirm, Unknown }
+
+internal fun requestRoute(code: Int): RequestRoute = when (code) {
+    MainActivity.installRequestCode -> RequestRoute.Install
+    AndroidKeyBackupManager.REQUEST_PICK_BACKUP -> RequestRoute.KeyBackup
+    AndroidOutputStore.REQUEST_TREE -> RequestRoute.OutputTree
+    AndroidOutputStore.REQUEST_EXPORT -> RequestRoute.Export
+    SafSourceAdapter.REQUEST_PICK_APK -> RequestRoute.PickApk
+    MainActivity.reinstallRequestCode -> RequestRoute.ReinstallConfirm
+    else -> RequestRoute.Unknown
 }
