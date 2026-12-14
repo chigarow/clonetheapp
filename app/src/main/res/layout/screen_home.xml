@@ -35,20 +35,27 @@
                     style="@style/Widget.Material3.CardView.Filled"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    app:cardBackgroundColor="?attr/colorSurfaceContainer">
+                    app:cardBackgroundColor="@android:color/transparent"
+                    app:cardCornerRadius="28dp"
+                    app:cardElevation="2dp"
+                    app:strokeWidth="0dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:background="@drawable/bg_home_hero"
                         android:gravity="center_horizontal"
                         android:orientation="vertical"
-                        android:padding="24dp">
+                        android:paddingStart="24dp"
+                        android:paddingTop="28dp"
+                        android:paddingEnd="24dp"
+                        android:paddingBottom="28dp">
 
                         <com.google.android.material.card.MaterialCardView
                             android:layout_width="72dp"
                             android:layout_height="72dp"
                             app:cardBackgroundColor="@color/background"
-                            app:cardCornerRadius="16dp"
+                            app:cardCornerRadius="20dp"
                             app:cardElevation="0dp"
                             app:strokeWidth="0dp">
 
@@ -65,7 +72,7 @@
                             android:id="@+id/txt_home_hero_title"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="16dp"
+                            android:layout_marginTop="20dp"
                             android:gravity="center"
                             android:text="@string/home_hero_title"
                             android:textAppearance="?attr/textAppearanceHeadlineSmall"
@@ -75,7 +82,7 @@
                             android:id="@+id/txt_home_hero_support"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
+                            android:layout_marginTop="10dp"
                             android:gravity="center"
                             android:text="@string/home_hero_support"
                             android:textAppearance="?attr/textAppearanceBodyMedium"
@@ -91,7 +98,8 @@
                     android:layout_marginTop="24dp"
                     android:maxWidth="@null"
                     android:minHeight="48dp"
-                    android:text="@string/home_clone_file" />
+                    android:text="@string/home_clone_file"
+                    app:cornerRadius="28dp" />
 
                 <LinearLayout
                     android:id="@+id/strip_recent"
@@ -113,10 +121,11 @@
         android:layout_marginTop="12dp"
         android:layout_marginEnd="16dp"
         android:layout_marginBottom="16dp"
-        app:cardBackgroundColor="?attr/colorSurfaceContainerHigh"
-        app:cardElevation="6dp"
+        app:cardBackgroundColor="?attr/colorSurfaceContainerHighest"
+        app:cardElevation="8dp"
         app:shapeAppearanceOverlay="@style/AppDockPill"
-        app:strokeWidth="0dp">
+        app:strokeColor="?attr/colorOutlineVariant"
+        app:strokeWidth="1dp">
 
         <LinearLayout
             android:baselineAligned="false"

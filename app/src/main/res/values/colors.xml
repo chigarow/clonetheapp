@@ -30,6 +30,8 @@
     <color name="on_surface_variant">#BFC7D1</color> <!-- neutral-variant tone 80 -->
     <color name="outline">#8B95A1</color> <!-- neutral-variant tone 60 -->
     <color name="outline_variant">#3A4450</color>
+    <color name="hero_gradient_start">#103C38</color>
+    <color name="hero_gradient_end">#2E1A52</color>
     <color name="on_error">#3B0A0A</color>
     <color name="error_container">#5C1616</color>
     <color name="on_error_container">#FFDAD6</color>
