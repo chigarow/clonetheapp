@@ -2,8 +2,6 @@
     <color name="background">#0B0F14</color>
     <color name="accent">#2DD4BE</color>
     <color name="secondary">#A855F7</color>
-    <!-- Legacy alias of background (tone 6), kept for existing refs. -->
-    <color name="surface">#0B0F14</color>
     <color name="error">#F87171</color>
     <color name="on_primary">#00382F</color>
     <color name="primary_container">#17453E</color>

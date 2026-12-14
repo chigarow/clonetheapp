@@ -105,7 +105,7 @@
             android:layout_marginTop="8dp"
             android:minHeight="48dp"
             android:text="@string/suggest_label" />
-        <com.google.android.material.switch.MaterialSwitch
+        <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/swt_keep_label"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

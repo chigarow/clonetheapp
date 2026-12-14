@@ -1,14 +1,9 @@
 <resources>
     <string name="app_name">clonetheapp</string>
-    <string name="sources_hint">Pick an APK file or choose an installed app to clone it.</string>
-    <string name="pick_apk_file">Pick an APK file</string>
-    <string name="choose_installed">Choose an installed app</string>
     <string name="search_hint">Search apps</string>
     <string name="picker_empty">No installed apps match.</string>
     <string name="app_subtitle_versioned">%1$s • v%2$s</string>
     <string name="app_split_badge">split</string>
-    <string name="overflow_glyph">⋮</string>
-    <string name="more_options">More options</string>
     <string name="key_backup">Key backup</string>
     <string name="output_folder">Output folder</string>
     <string name="key_backup_title">Key backup</string>
@@ -25,7 +20,6 @@
     <string name="keep_original_label">Keep original app label</string>
     <string name="clone_app">Clone app</string>
     <string name="cancel">Cancel</string>
-    <string name="invalid_package">Package must look like com.example.app (lowercase labels, digits, underscores).</string>
     <string name="suggest_package">Suggest package</string>
     <string name="suggest_label">Suggest label</string>
     <string name="output_dir_line">Output folder: %1$s</string>

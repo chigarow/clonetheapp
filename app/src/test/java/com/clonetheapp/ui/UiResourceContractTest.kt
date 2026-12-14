@@ -118,8 +118,8 @@ class UiResourceContractTest {
             assertTrue("theme must map $attribute to $resource",
                 theme.contains("""<item name="$attribute">@color/$resource</item>"""))
         }
-        // Legacy `surface` name kept as an alias of background (same hex, tone 6).
-        assertTrue(colors.contains("""<color name="surface">#0B0F14</color>"""))
+        // Legacy `surface` alias swept in Task 15: nothing referenced @color/surface.
+        assertTrue("legacy surface alias must stay deleted", !colors.contains("""<color name="surface">"""))
         for (attribute in listOf("android:windowLightStatusBar", "android:windowLightNavigationBar")) {
             assertTrue(theme.contains(Regex("""<item name="$attribute"(?:\s[^>]*)?>false</item>""")))
         }
@@ -393,7 +393,7 @@ class UiResourceContractTest {
         val android = "http://schemas.android.com/apk/res/android"
         val material = "com.google.android.material."
         for ((layout, controls) in mapOf(
-            "screen_form" to mapOf("edt_package" to "textfield.TextInputEditText", "edt_label" to "textfield.TextInputEditText", "swt_keep_label" to "switch.MaterialSwitch", "chip_suggest_package" to "chip.Chip", "chip_suggest_label" to "chip.Chip", "card_source_summary" to "card.MaterialCardView"),
+            "screen_form" to mapOf("edt_package" to "textfield.TextInputEditText", "edt_label" to "textfield.TextInputEditText", "swt_keep_label" to "materialswitch.MaterialSwitch", "chip_suggest_package" to "chip.Chip", "chip_suggest_label" to "chip.Chip", "card_source_summary" to "card.MaterialCardView"),
             "screen_result" to mapOf("btn_install" to "button.MaterialButton", "btn_keep" to "button.MaterialButton", "btn_export" to "button.MaterialButton"),
         )) {
             val elements = parser.parse(File(resDir, "layout/$layout.xml")).getElementsByTagName("*")
@@ -449,7 +449,7 @@ class UiResourceContractTest {
             ancestor = ancestor.parentNode
         }
         assertTrue("txt_output_dir must live inside card_source_summary", insideCard)
-        assertEquals("com.google.android.material.switch.MaterialSwitch", byId("swt_keep_label").tagName)
+        assertEquals("com.google.android.material.materialswitch.MaterialSwitch", byId("swt_keep_label").tagName)
         assertEquals("@string/keep_original_label", byId("swt_keep_label").getAttributeNS(android, "text"))
         assertEquals("48dp", byId("swt_keep_label").getAttributeNS(android, "minHeight"))
         assertTrue("chk_keep_label must be gone", views.none { it.getAttributeNS(android, "id") == "@+id/chk_keep_label" })
