@@ -702,6 +702,10 @@ class UiResourceContractTest {
 
         val dialogFile = File(resDir, "layout/dialog_key_backup.xml")
         val dialog = views(dialogFile)
+        // Whole dialog scrolls: NestedScrollView root, wrap_content height, so
+        // 200% font or landscape never clips the import card below the dialog.
+        assertEquals("androidx.core.widget.NestedScrollView", dialog.first().tagName)
+        assertEquals("wrap_content", dialog.first().getAttributeNS(android, "layout_height"))
         // Exact-tag parse: framework tags only, never a substring match that
         // would also hit TextInputEditText / MaterialButton subclass tags.
         assertTrue("no framework EditText tag", dialog.none { it.tagName == "EditText" })
@@ -713,7 +717,7 @@ class UiResourceContractTest {
         assertEquals(2, containers.size)
         for (container in containers) {
             assertEquals("@style/AppOutlinedTextInput", container.getAttribute("style"))
-            assertEquals("password toggle shown", "true", container.getAttributeNS(app, "passwordToggleEnabled"))
+            assertEquals("password toggle shown", "password_toggle", container.getAttributeNS(app, "endIconMode"))
         }
         for (field in fields) {
             val container = field.parentNode as org.w3c.dom.Element
@@ -723,12 +727,27 @@ class UiResourceContractTest {
         assertTrue("no hard-coded 13sp", !dialogFile.readText().contains("13sp"))
         val hint = dialog.first { it.getAttributeNS(android, "text") == "@string/key_backup_hint" }
         assertEquals("?attr/textAppearanceBodySmall", hint.getAttributeNS(android, "textAppearance"))
+        // Two security cards, each holding its own field + button.
+        val cards = dialog.filter { it.tagName == "com.google.android.material.card.MaterialCardView" }
+        assertEquals(setOf("card_key_export", "card_key_import"), cards.map { bareId(it) }.toSet())
+        for (card in cards) {
+            val descendantIds = (0 until card.getElementsByTagName("*").length).mapNotNull { index ->
+                (card.getElementsByTagName("*").item(index) as org.w3c.dom.Element)
+                    .getAttributeNS(android, "id").takeIf { it.startsWith("@+id/") }?.removePrefix("@+id/")
+            }.toSet()
+            if (bareId(card) == "card_key_export") {
+                assertTrue("export card holds field+button: $descendantIds",
+                    descendantIds.containsAll(setOf("edt_export_passphrase", "btn_export_key")))
+            } else {
+                assertTrue("import card holds field+button: $descendantIds",
+                    descendantIds.containsAll(setOf("edt_import_passphrase", "btn_import_key")))
+            }
+        }
         val buttons = dialog.filter { it.tagName == "com.google.android.material.button.MaterialButton" }
         assertEquals(setOf("btn_export_key", "btn_import_key"), buttons.map { bareId(it) }.toSet())
-        assertEquals(
-            setOf("@style/Widget.Material3.Button.TextButton", "@style/Widget.Material3.Button"),
-            buttons.map { it.getAttribute("style") }.toSet(),
-        )
+        val buttonStyles = buttons.associate { bareId(it) to it.getAttribute("style") }
+        assertEquals("@style/Widget.Material3.Button", buttonStyles["btn_export_key"])
+        assertEquals("@style/Widget.Material3.Button.TonalButton", buttonStyles["btn_import_key"])
         for (button in buttons) {
             assertEquals("${bareId(button)} must escape the 320dp M3 cap", "@null", button.getAttributeNS(android, "maxWidth"))
         }
