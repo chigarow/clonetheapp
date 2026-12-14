@@ -389,7 +389,7 @@ class UiResourceContractTest {
                 assertEquals("$id must escape the 320dp M3 cap", "@null", byId(layout, id).getAttributeNS(android, "maxWidth"))
             }
         }
-        assertEquals("?attr/selectableItemBackground", views("layout/row_history.xml").first().getAttributeNS(android, "background"))
+        assertEquals("@drawable/history_row_bg", views("layout/row_history.xml").first().getAttributeNS(android, "background"))
         val list = byId("layout/screen_history.xml", "list_history")
         assertEquals("?attr/colorSurfaceContainer", list.getAttributeNS(android, "background"))
         assertEquals("@color/outline_variant", list.getAttributeNS(android, "divider"))

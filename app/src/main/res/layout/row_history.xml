@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="?attr/selectableItemBackground"
+    android:background="@drawable/history_row_bg"
     android:gravity="center_vertical"
     android:minHeight="48dp"
     android:orientation="horizontal"

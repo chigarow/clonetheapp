@@ -14,9 +14,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.AbsListView
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -129,6 +134,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vm: CloneViewModel
     private var currentScreen = 0
     private var boundSummary: SourceSummary? = null
+    private var historyActionMode: ActionMode? = null
+    private var lastHistoryRows: List<HistoryRowModel>? = null
 
     private val installRequestCode = 4001
     private val reinstallRequestCode = 4002
@@ -334,6 +341,70 @@ class MainActivity : AppCompatActivity() {
                 sort.setOnItemClickListener { _, _, position, _ ->
                     vm.setHistorySort(HistorySort.entries[position])
                 }
+                val list = findViewById<ListView>(R.id.list_history)
+                historyActionMode = null
+                lastHistoryRows = null
+                list.choiceMode = ListView.CHOICE_MODE_MULTIPLE_MODAL
+                list.setMultiChoiceModeListener(object : AbsListView.MultiChoiceModeListener {
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        mode.menuInflater.inflate(R.menu.menu_history_context, menu)
+                        historyActionMode = mode
+                        mode.title = getString(R.string.history_selection_count, list.checkedItemCount)
+                        search.isEnabled = false
+                        sort.isEnabled = false
+                        (sort.parent as? View)?.isEnabled = false
+                        return true
+                    }
+
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+                    override fun onItemCheckedStateChanged(
+                        mode: ActionMode,
+                        position: Int,
+                        id: Long,
+                        checked: Boolean,
+                    ) {
+                        mode.title = getString(R.string.history_selection_count, list.checkedItemCount)
+                    }
+
+                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = when (item.itemId) {
+                        R.id.action_select_all -> {
+                            for (i in 0 until list.adapter.count) list.setItemChecked(i, true)
+                            true
+                        }
+                        R.id.action_delete -> {
+                            val selected = mutableSetOf<String>()
+                            for (i in 0 until list.adapter.count) {
+                                if (list.isItemChecked(i)) {
+                                    selected.add((list.adapter.getItem(i) as HistoryRowModel).entry.clonePackage)
+                                }
+                            }
+                            val n = selected.size
+                            if (n > 0) {
+                                MaterialAlertDialogBuilder(this@MainActivity)
+                                    .setTitle(R.string.history_delete_selected_title)
+                                    .setMessage(resources.getQuantityString(R.plurals.history_delete_selected_message, n, n))
+                                    .setNegativeButton(R.string.cancel, null)
+                                    .setPositiveButton(R.string.history_delete_action) { _, _ ->
+                                        vm.deleteHistoryEntries(selected)
+                                        mode.finish()
+                                    }
+                                    .show()
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+
+                    override fun onDestroyActionMode(mode: ActionMode) {
+                        historyActionMode = null
+                        list.clearChoices()
+                        search.isEnabled = true
+                        sort.isEnabled = true
+                        (sort.parent as? View)?.isEnabled = true
+                        (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
+                    }
+                })
             }
             else -> {
                 findViewById<Button>(R.id.btn_install).setOnClickListener { vm.install() }
@@ -404,6 +475,11 @@ class MainActivity : AppCompatActivity() {
             vm.closeHistory()
             vm.startUpdate(entry)
         }.also { list.adapter = it }
+        if (historyActionMode != null && lastHistoryRows != rows) {
+            list.clearChoices()
+            historyActionMode?.finish()
+        }
+        lastHistoryRows = rows
         adapter.submit(rows, vm.reinstallActive)
         list.setOnItemClickListener { _, _, position, _ ->
             if (list.checkedItemCount == 0 && rows[position].status == HistoryStatus.NotInstalled) {

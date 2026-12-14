@@ -5,6 +5,7 @@ import android.content.res.ColorStateList
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.TextView
@@ -36,6 +37,7 @@ class HistoryAdapter(
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
         val view = convertView ?: LayoutInflater.from(parent.context).inflate(R.layout.row_history, parent, false)
+        view.isActivated = (parent as? AbsListView)?.isItemChecked(position) == true
         val row = items[position]
         val entry = row.entry
         view.findViewById<TextView>(R.id.txt_history_label).text = row.displayLabel
