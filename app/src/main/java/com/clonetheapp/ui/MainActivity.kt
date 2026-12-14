@@ -239,11 +239,12 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
             view.setPadding(
-                baseLeft + bars.left,
-                baseTop + bars.top,
-                baseRight + bars.right,
-                baseBottom + maxOf(bars.bottom, ime.bottom),
+                baseLeft + maxOf(bars.left, cutout.left),
+                baseTop + maxOf(bars.top, cutout.top),
+                baseRight + maxOf(bars.right, cutout.right),
+                baseBottom + maxOf(bars.bottom, ime.bottom, cutout.bottom),
             )
             insets
         }

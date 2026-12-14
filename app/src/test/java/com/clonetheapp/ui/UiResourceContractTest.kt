@@ -72,7 +72,7 @@ class UiResourceContractTest {
     @Test fun `material dark theme maps every pinned color role`() {
         val colors = values("colors.xml")
         val theme = values("themes.xml")
-        assertTrue(theme.contains("""parent="Theme.Material3.Dark.NoActionBar""""))
+        assertTrue(theme.contains("""<style name="AppTheme.Base" parent="Theme.Material3.Dark.NoActionBar">"""))
         val roles = mapOf(
             "colorPrimary" to ("accent" to "#2DD4BE"),
             "colorOnPrimary" to ("on_primary" to "#06201C"),
@@ -127,13 +127,13 @@ class UiResourceContractTest {
             assertTrue("$styleName must map $attribute to $value",
                 style(styleName).contains(Regex("""<item name="$attribute"(?:\s[^>]*)?>${Regex.escape(value)}</item>""")))
         }
-        maps("AppTheme", "android:textColorPrimary", "@color/on_surface")
-        maps("AppTheme", "android:textColorSecondary", "@color/on_surface_variant")
-        maps("AppTheme", "android:textColorHint", "@color/on_surface_variant")
-        maps("AppTheme", "android:windowLightNavigationBar", "false")
-        maps("AppTheme", "android:navigationBarColor", "@color/background")
-        maps("AppTheme", "android:borderlessButtonStyle", "@style/AppTextButton")
-        maps("AppTheme", "borderlessButtonStyle", "@style/AppTextButton")
+        maps("AppTheme.Base", "android:textColorPrimary", "@color/on_surface")
+        maps("AppTheme.Base", "android:textColorSecondary", "@color/on_surface_variant")
+        maps("AppTheme.Base", "android:textColorHint", "@color/on_surface_variant")
+        maps("AppTheme.Base", "android:windowLightNavigationBar", "false")
+        maps("AppTheme.Base", "android:navigationBarColor", "@color/background")
+        maps("AppTheme.Base", "android:borderlessButtonStyle", "@style/AppTextButton")
+        maps("AppTheme.Base", "borderlessButtonStyle", "@style/AppTextButton")
         maps("AppTextButton", "android:textColor", "@color/on_surface")
     }
 
@@ -152,7 +152,7 @@ class UiResourceContractTest {
         val styles = javax.xml.parsers.DocumentBuilderFactory.newInstance()
             .newDocumentBuilder().parse(File(resDir, "values/themes.xml")).getElementsByTagName("style")
         val appTheme = (0 until styles.length).map { styles.item(it) as org.w3c.dom.Element }
-            .first { it.getAttribute("name") == "AppTheme" }
+            .first { it.getAttribute("name") == "AppTheme.Base" }
         val items = appTheme.getElementsByTagName("item")
         val itemsByName = (0 until items.length).map { items.item(it) as org.w3c.dom.Element }
             .associate { it.getAttribute("name") to it.textContent.trim() }
@@ -162,6 +162,36 @@ class UiResourceContractTest {
             assertTrue("$name must stay inherited from Material",
                 !theme.contains("""<item name="$name">"""))
         }
+    }
+
+    @Test fun `qualifier themes extend base with only their platform items`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        fun styleIn(path: String, name: String): Pair<String, Map<String, String>> {
+            val styles = parser.parse(File(resDir, path)).getElementsByTagName("style")
+            val style = (0 until styles.length).map { styles.item(it) as org.w3c.dom.Element }
+                .first { it.getAttribute("name") == name }
+            val items = style.getElementsByTagName("item")
+            val byName = (0 until items.length).map { items.item(it) as org.w3c.dom.Element }
+                .associate { it.getAttribute("name") to it.textContent.trim() }
+            return style.getAttribute("parent") to byName
+        }
+        // Qualifier styles REPLACE the default bag, so each AppTheme must extend
+        // AppTheme.Base and carry only its extra items; v29 repeats the cutout item.
+        assertEquals("AppTheme.Base parent", "Theme.Material3.Dark.NoActionBar",
+            styleIn("values/themes.xml", "AppTheme.Base").first)
+        val (defaultParent, defaultItems) = styleIn("values/themes.xml", "AppTheme")
+        assertEquals("AppTheme.Base", defaultParent)
+        assertTrue("default AppTheme carries no items itself: $defaultItems", defaultItems.isEmpty())
+        val (v28Parent, v28Items) = styleIn("values-v28/themes.xml", "AppTheme")
+        assertEquals("AppTheme.Base", v28Parent)
+        assertEquals(mapOf("android:windowLayoutInDisplayCutoutMode" to "shortEdges"), v28Items)
+        val (v29Parent, v29Items) = styleIn("values-v29/themes.xml", "AppTheme")
+        assertEquals("AppTheme.Base", v29Parent)
+        assertEquals(mapOf(
+            "android:enforceStatusBarContrast" to "false",
+            "android:enforceNavigationBarContrast" to "false",
+            "android:windowLayoutInDisplayCutoutMode" to "shortEdges",
+        ), v29Items)
     }
 
     @Test fun `pinned layout IDs remain present`() {
