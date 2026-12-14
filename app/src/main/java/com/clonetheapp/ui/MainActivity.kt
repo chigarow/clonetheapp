@@ -6,6 +6,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -150,9 +152,26 @@ class MainActivity : AppCompatActivity() {
     private var homeLoaded = false
     private var selectedHomeMode: HomeMode = HomeMode.Apps
 
+    /** D16: the shell children; set once in onCreate, never re-inflated. */
+    private lateinit var contentContainer: ViewGroup
+    private lateinit var shellDock: View
+    private lateinit var shellIndicator: View
+
+    /** D17: cached last-visible flag = the newest target render() asked for. */
+    private var dockVisible = true
+
+    /** D17: the target the dock rests at or fades toward; null before the first sync. */
+    private var dockOnScreen: Boolean? = null
+
+    /** D18: the current pill index; -1 while the dock is hidden (form/result). */
+    private var dockPillIndex = -1
+
     companion object {
         internal const val installRequestCode = 4001
         internal const val reinstallRequestCode = 4006
+
+        /** D18: the crossfade, the dock fade and the pill move share one clock. */
+        private const val SHELL_ANIM_MS = 200L
     }
 
     /** History is Idle-only UI: back returns to Sources and never exits the app there. */
@@ -200,8 +219,57 @@ class MainActivity : AppCompatActivity() {
         if (retained != null) retained.rebind(realSaf, output, keys, realRun)
         onBackPressedDispatcher.addCallback(this, historyBack)
         onBackPressedDispatcher.addCallback(this, homeBack)
+        // D16: the shell inflates ONCE; every screen swaps inside content_container.
+        setContentView(R.layout.activity_shell)
+        contentContainer = findViewById(R.id.content_container)
+        shellDock = findViewById(R.id.home_dock)
+        shellIndicator = findViewById(R.id.dock_indicator)
+        wireShell()
         bindSinks()
         render()
+    }
+
+    /**
+     * D16/D17/D18: the one-time shell wiring. Insets and edge-to-edge attach ONCE
+     * to the shell root; the dock routes bind ONCE because the dock never re-inflates.
+     */
+    private fun wireShell() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val baseLeft = root.paddingLeft
+        val baseTop = root.paddingTop
+        val baseRight = root.paddingRight
+        val baseBottom = root.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(
+                baseLeft + maxOf(bars.left, cutout.left),
+                baseTop + maxOf(bars.top, cutout.top),
+                baseRight + maxOf(bars.right, cutout.right),
+                baseBottom + maxOf(bars.bottom, ime.bottom, cutout.bottom),
+            )
+            insets
+        }
+        if (root.isAttachedToWindow) {
+            ViewCompat.requestApplyInsets(root)
+        } else {
+            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    view.removeOnAttachStateChangeListener(this)
+                    ViewCompat.requestApplyInsets(view)
+                }
+
+                override fun onViewDetachedFromWindow(view: View) = Unit
+            })
+        }
+        wireDock()
+        // D18: the cells are 0-width on the first dock layout; recompute on any
+        // dock relayout so the pill never goes stale (IME padding, rotation).
+        shellDock.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (l != ol || t != ot || r != or || b != ob) moveDockIndicator(animate = false)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -271,9 +339,20 @@ class MainActivity : AppCompatActivity() {
             // source (or an installed set that changed in between) rebinds suggestions.
             boundSummary = null
             currentScreen = screen
-            setContentView(screen)
+            // D18: explicit crossfade. The outgoing child leaves immediately, so two
+            // fades can never stack: each child owns its own ViewPropertyAnimator.
+            val outgoing = contentContainer.getChildAt(0)
+            val incoming = layoutInflater.inflate(screen, contentContainer, false)
+            incoming.alpha = 0f
+            outgoing?.animate()?.cancel()
+            contentContainer.removeAllViews()
+            contentContainer.addView(incoming)
             wire(screen)
+            incoming.animate().alpha(1f).setDuration(SHELL_ANIM_MS).start()
         }
+        // D17/D18: the dock lives in the shell; only its visibility and pill follow.
+        syncDockVisibility(dockVisibleFor(screen))
+        syncDockPill(screen)
         when (screen) {
             R.layout.screen_home -> renderLanding()
             R.layout.screen_picker -> Unit
@@ -286,37 +365,8 @@ class MainActivity : AppCompatActivity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    /** D16: shell-owned wiring only; the insets listener and dock attach in wireShell(). */
     private fun wire(screen: Int) {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
-        val baseLeft = root.paddingLeft
-        val baseTop = root.paddingTop
-        val baseRight = root.paddingRight
-        val baseBottom = root.paddingBottom
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(
-                baseLeft + maxOf(bars.left, cutout.left),
-                baseTop + maxOf(bars.top, cutout.top),
-                baseRight + maxOf(bars.right, cutout.right),
-                baseBottom + maxOf(bars.bottom, ime.bottom, cutout.bottom),
-            )
-            insets
-        }
-        if (root.isAttachedToWindow) {
-            ViewCompat.requestApplyInsets(root)
-        } else {
-            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(view: View) {
-                    view.removeOnAttachStateChangeListener(this)
-                    ViewCompat.requestApplyInsets(view)
-                }
-
-                override fun onViewDetachedFromWindow(view: View) = Unit
-            })
-        }
         when (screen) {
             R.layout.screen_home -> wireLanding()
             R.layout.screen_picker -> wirePicker()
@@ -383,7 +433,6 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                findViewById<Button>(R.id.btn_history_back).setOnClickListener { vm.closeHistory() }
                 findViewById<Button>(R.id.btn_history_clear).setOnClickListener { confirmClearHistory() }
                 // Seed BEFORE attaching listeners so seeding never retriggers the VM.
                 val search = findViewById<TextInputEditText>(R.id.inp_history_search)
@@ -738,27 +787,113 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** D16: the dock never re-inflates, so its four routes bind once in wireShell(). */
     private fun wireLanding() {
-        findViewById<View>(R.id.dock_home).setOnClickListener { vm.homeScreen = HomeScreen.LANDING }
-        findViewById<View>(R.id.dock_clone).setOnClickListener { vm.homeScreen = HomeScreen.PICKER }
-        findViewById<View>(R.id.dock_history).setOnClickListener { openHistory() }
-        findViewById<View>(R.id.dock_settings).setOnClickListener { vm.homeScreen = HomeScreen.SETTINGS }
         findViewById<Button>(R.id.btn_clone_file).setOnClickListener { vm.pickApkFile() }
+    }
+
+    /**
+     * D17a: ONE rule for all four dock taps. While history is shown it closes first
+     * and only then does the target apply; dock HISTORY short-circuits when history
+     * is already shown, so a second tap never triggers a redundant loadHistory().
+     */
+    private fun wireDock() {
+        fun route(target: HomeScreen?) { // null = dock HISTORY
+            val historyShown = vm.shouldShowHistory(vm.state)
+            if (target == null) {
+                if (!historyShown) openHistory()
+                return
+            }
+            if (historyShown) vm.closeHistory()
+            vm.homeScreen = target
+        }
+
+        findViewById<View>(R.id.dock_home).setOnClickListener { route(HomeScreen.LANDING) }
+        findViewById<View>(R.id.dock_clone).setOnClickListener { route(HomeScreen.PICKER) }
+        findViewById<View>(R.id.dock_history).setOnClickListener { route(null) }
+        findViewById<View>(R.id.dock_settings).setOnClickListener { route(HomeScreen.SETTINGS) }
+    }
+
+    /**
+     * D17: fade the dock to the render target. The cached flag updates first, any
+     * in-flight fade is canceled (its stale end re-check dropped), and the new
+     * fade's onAnimationEnd re-checks the flag so a render() toggle mid-flight is
+     * corrected instead of lost.
+     */
+    private fun syncDockVisibility(target: Boolean) {
+        dockVisible = target
+        if (dockOnScreen == target) return // already resting at, or fading toward, it
+        dockOnScreen = target
+        shellDock.animate().setListener(null).cancel()
+        if (target) shellDock.visibility = View.VISIBLE
+        shellDock.animate()
+            .alpha(if (target) 1f else 0f)
+            .setDuration(SHELL_ANIM_MS)
+            .setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (dockVisible != dockOnScreen) syncDockVisibility(dockVisible)
+                    else if (!target) shellDock.visibility = View.GONE
+                }
+            })
+            .start()
+    }
+
+    /** D18: pill index and tints follow the render screen; -1 means the dock is hidden. */
+    private fun syncDockPill(screen: Int) {
+        val index = dockIndexFor(screen)
+        val changed = index != dockPillIndex
+        dockPillIndex = index
+        if (index < 0) return
+        tintDockItems(index)
+        if (changed) moveDockIndicator(animate = true)
+    }
+
+    /**
+     * D18: the indicator sits behind the items row, so width = itemsRow.width / 4 and
+     * translationX = index * cellWidth. Both are computed POST-layout: the first dock
+     * layout still has 0-width cells, and the shell's dock layout listener retries
+     * whenever the dock moves or resizes (rotation, IME padding).
+     */
+    private fun moveDockIndicator(animate: Boolean) {
+        val itemsRow = findViewById<View>(R.id.dock_items_row)
+        val index = dockPillIndex
+        if (index < 0 || itemsRow.width == 0) return
+        val cellWidth = itemsRow.width / 4
+        val params = shellIndicator.layoutParams
+        if (params.width != cellWidth || params.height != itemsRow.height) {
+            params.width = cellWidth
+            params.height = itemsRow.height
+            shellIndicator.layoutParams = params
+        }
+        val targetX = index * cellWidth
+        if (animate) {
+            shellIndicator.animate().translationX(targetX.toFloat()).setDuration(SHELL_ANIM_MS).start()
+        } else {
+            shellIndicator.animate().setListener(null).cancel()
+            shellIndicator.translationX = targetX.toFloat()
+        }
+    }
+
+    /** D18: label and icon tints switch instantly with the selection (the pill slides). */
+    private fun tintDockItems(index: Int) {
+        val active = resources.getColor(R.color.on_primary_container, theme)
+        val inactive = resources.getColor(R.color.on_surface_variant, theme)
+        val cells = intArrayOf(R.id.dock_home, R.id.dock_clone, R.id.dock_history, R.id.dock_settings)
+        cells.forEachIndexed { position, id ->
+            val cell = findViewById<ViewGroup>(id)
+            val color = if (position == index) active else inactive
+            (cell.getChildAt(0) as? ImageView)?.imageTintList = ColorStateList.valueOf(color)
+            (cell.getChildAt(1) as? TextView)?.setTextColor(color)
+        }
     }
 
     /** D14: settings holds the entries promoted out of the deleted overflow menu. */
     private fun wireSettings() {
-        findViewById<MaterialToolbar>(R.id.toolbar_settings).setNavigationOnClickListener {
-            vm.homeScreen = HomeScreen.LANDING
-        }
         findViewById<View>(R.id.settings_output_folder).setOnClickListener { vm.chooseOutputFolder() }
         findViewById<View>(R.id.settings_key_backup).setOnClickListener { KeyBackupDialog.show(this, vm) }
     }
 
     private fun wirePicker() {
-        findViewById<MaterialToolbar>(R.id.toolbar_picker).setNavigationOnClickListener {
-            vm.homeScreen = HomeScreen.LANDING
-        }
         val search = findViewById<TextInputEditText>(R.id.txt_search_picker)
         // Seed BEFORE attaching listeners so re-entry shows the home model query.
         search.setText(homeModel?.query.orEmpty())
@@ -973,6 +1108,26 @@ internal fun homeScreenLayout(homeScreen: HomeScreen): Int = when (homeScreen) {
     HomeScreen.LANDING -> R.layout.screen_home
     HomeScreen.PICKER -> R.layout.screen_picker
     HomeScreen.SETTINGS -> R.layout.screen_settings
+}
+
+/** D17: the dock shows on the four dock screens; form/result are modal flow screens. */
+internal fun dockVisibleFor(screen: Int): Boolean = when (screen) {
+    R.layout.screen_home,
+    R.layout.screen_picker,
+    R.layout.screen_history,
+    R.layout.screen_settings,
+    -> true
+
+    else -> false
+}
+
+/** D18: pill mapping HOME/CLONE/HISTORY/SETTINGS; -1 while the dock is hidden. */
+internal fun dockIndexFor(screen: Int): Int = when (screen) {
+    R.layout.screen_home -> 0
+    R.layout.screen_picker -> 1
+    R.layout.screen_history -> 2
+    R.layout.screen_settings -> 3
+    else -> -1
 }
 
 /** v1.6: both home screens refresh their listings on resume. */

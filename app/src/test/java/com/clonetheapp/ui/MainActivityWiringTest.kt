@@ -454,8 +454,9 @@ class MainActivityWiringTest {
     fun `picker wiring preserves mode query and adapter and removes search view`() {
         val source = mainActivitySource()
         val wirePicker = sourceBlock(source, "private fun wirePicker()")
-        assertTrue("picker toolbar has a back navigation icon click returning to landing",
-            wirePicker.contains("R.id.toolbar_picker") && wirePicker.contains("HomeScreen.LANDING"))
+        // Scope addition: no back arrow on a dock screen; the dock is the chrome.
+        assertFalse("the picker toolbar must not wire a back icon",
+            wirePicker.contains("R.id.toolbar_picker"))
         assertTrue("picker re-entry applies the remembered mode", wirePicker.contains("applyHomeMode(selectedHomeMode)"))
         assertFalse("picker re-entry must not hard-reset the mode to apps",
             wirePicker.contains("applyHomeMode(HomeMode.Apps)"))
@@ -511,25 +512,36 @@ class MainActivityWiringTest {
     }
 
     @Test
-    fun `landing dock routes home clone history settings and keeps from apk file`() {
+    fun `shell wireDock routes home clone history settings and landing keeps from apk file`() {
         val source = mainActivitySource()
-        val wireLanding = sourceBlock(source, "private fun wireLanding()")
+        val wireDock = sourceBlock(source, "private fun wireDock()")
+        assertTrue(
+            "dock HOME stays on landing",
+            wireDock.contains("R.id.dock_home") && wireDock.contains("HomeScreen.LANDING"),
+        )
         assertTrue(
             "dock CLONE opens the picker",
-            wireLanding.contains("R.id.dock_clone") && wireLanding.contains("vm.homeScreen = HomeScreen.PICKER"),
+            wireDock.contains("R.id.dock_clone") && wireDock.contains("HomeScreen.PICKER"),
         )
         assertTrue(
             "dock HISTORY opens history",
-            wireLanding.contains("R.id.dock_history") && wireLanding.contains("openHistory()"),
+            wireDock.contains("R.id.dock_history") && wireDock.contains("openHistory()"),
         )
         assertTrue(
             "dock SETTINGS opens settings",
-            wireLanding.contains("R.id.dock_settings") && wireLanding.contains("vm.homeScreen = HomeScreen.SETTINGS"),
+            wireDock.contains("R.id.dock_settings") && wireDock.contains("HomeScreen.SETTINGS"),
         )
-        assertTrue(
-            "dock HOME stays on landing",
-            wireLanding.contains("R.id.dock_home") && wireLanding.contains("vm.homeScreen = HomeScreen.LANDING"),
-        )
+        // D17a: ONE rule for all four taps: close history first, then the target;
+        // dock HISTORY short-circuits when history is already shown (no redundant load).
+        val closeHistoryAt = wireDock.indexOf("vm.closeHistory()")
+        assertTrue("a dock tap on history must close history first", closeHistoryAt >= 0)
+        assertTrue("the target applies after closeHistory",
+            wireDock.indexOf("vm.homeScreen = target") > closeHistoryAt)
+        assertTrue("HISTORY short-circuits when history is already shown",
+            wireDock.contains("if (!historyShown) openHistory()"))
+        // The landing screen keeps only its own action.
+        val wireLanding = sourceBlock(source, "private fun wireLanding()")
+        assertFalse("the dock routes moved to wireDock", wireLanding.contains("R.id.dock_"))
         assertTrue(
             "btn_clone_file starts the SAF pick",
             wireLanding.contains("R.id.btn_clone_file") && wireLanding.contains("vm.pickApkFile()"),
@@ -554,12 +566,100 @@ class MainActivityWiringTest {
     }
 
     @Test
-    fun `settings wiring routes output folder key backup and back to landing`() {
+    fun `render swaps screen children into the shell container and never re sets the content view`() {
+        val source = mainActivitySource()
+        val contentViews = source.lines().filter { it.contains("setContentView(") }
+        assertEquals(
+            "setContentView must run exactly once:\n${contentViews.joinToString("\n")}",
+            1,
+            contentViews.size,
+        )
+        val onCreate = sourceBlock(source, "override fun onCreate(savedInstanceState: Bundle?)")
+        assertTrue("onCreate inflates the shell once",
+            onCreate.contains("setContentView(R.layout.activity_shell)"))
+        val render = sourceBlock(source, "private fun render()")
+        assertFalse("render swaps children; it never resets the content view", render.contains("setContentView"))
+        assertTrue("render inflates the new child with alpha 0", render.contains("incoming.alpha = 0f"))
+        assertTrue("render drops the old child immediately", render.contains("contentContainer.removeAllViews()"))
+        assertTrue("the incoming child fades in on its own animator",
+            render.contains("incoming.animate().alpha(1f)"))
+        assertTrue("the screen binding follows the swap", render.contains("wire(screen)"))
+    }
+
+    @Test
+    fun `window insets attach once on the shell root`() {
+        val source = mainActivitySource()
+        val sites = source.lines().filter { it.contains("setOnApplyWindowInsetsListener") }
+        assertEquals(
+            "exactly one insets listener in MainActivity:\n${sites.joinToString("\n")}",
+            1,
+            sites.size,
+        )
+        val wireShell = sourceBlock(source, "private fun wireShell()")
+        assertTrue("edge-to-edge runs once in wireShell",
+            wireShell.contains("WindowCompat.setDecorFitsSystemWindows(window, false)"))
+        assertTrue("the insets listener lives on the shell root",
+            wireShell.contains("setOnApplyWindowInsetsListener"))
+        assertTrue("the attach-state requestApplyInsets dance moved to the shell",
+            wireShell.contains("requestApplyInsets") && wireShell.contains("addOnAttachStateChangeListener"))
+        val wire = sourceBlock(source, "private fun wire(screen: Int)")
+        assertFalse("wire(screen) must not re-attach insets", wire.contains("setOnApplyWindowInsetsListener"))
+        assertFalse("wire(screen) must not re-run edge-to-edge", wire.contains("setDecorFitsSystemWindows"))
+    }
+
+    @Test
+    fun `dock shows on four screens hides on the two flow screens and maps the pill`() {
+        for (screen in listOf(
+            com.clonetheapp.R.layout.screen_home,
+            com.clonetheapp.R.layout.screen_picker,
+            com.clonetheapp.R.layout.screen_history,
+            com.clonetheapp.R.layout.screen_settings,
+        )) {
+            assertTrue("dock visible on screen $screen", dockVisibleFor(screen))
+        }
+        for (screen in listOf(com.clonetheapp.R.layout.screen_form, com.clonetheapp.R.layout.screen_result)) {
+            assertFalse("dock gone on screen $screen", dockVisibleFor(screen))
+        }
+        assertEquals(0, dockIndexFor(com.clonetheapp.R.layout.screen_home))
+        assertEquals(1, dockIndexFor(com.clonetheapp.R.layout.screen_picker))
+        assertEquals(2, dockIndexFor(com.clonetheapp.R.layout.screen_history))
+        assertEquals(3, dockIndexFor(com.clonetheapp.R.layout.screen_settings))
+        assertEquals("no pill mapping while the dock is hidden",
+            -1, dockIndexFor(com.clonetheapp.R.layout.screen_form))
+        assertEquals("no pill mapping while the dock is hidden",
+            -1, dockIndexFor(com.clonetheapp.R.layout.screen_result))
+        val render = sourceBlock(mainActivitySource(), "private fun render()")
+        assertTrue("render recomputes the dock every pass",
+            render.contains("syncDockVisibility(dockVisibleFor(screen))"))
+        assertTrue("render recomputes the pill every pass", render.contains("syncDockPill(screen)"))
+    }
+
+    @Test
+    fun `dock screens drop the visual back affordance while hardware back stays keyed`() {
+        val source = mainActivitySource()
+        assertFalse("the picker toolbar must not wire a back icon", source.contains("R.id.toolbar_picker"))
+        assertFalse("the settings toolbar must not wire a back icon", source.contains("R.id.toolbar_settings"))
+        assertFalse("history must not wire a top back button", source.contains("R.id.btn_history_back"))
+        // D20: only the visual affordance goes; hardware back semantics are untouched.
+        val render = sourceBlock(source, "private fun render()")
+        assertTrue("homeBack stays keyed to picker/settings",
+            render.contains("homeBack.isEnabled = screen == R.layout.screen_picker"))
+        assertTrue("history back keeps closing history",
+            source.contains("HomeBackAction.HistoryBack -> vm.closeHistory()"))
+        assertTrue("picker back keeps returning to landing",
+            source.contains("HomeBackAction.PickerBack -> vm.homeScreen = HomeScreen.LANDING"))
+        assertTrue("settings back keeps returning to landing",
+            source.contains("HomeBackAction.SettingsBack -> vm.homeScreen = HomeScreen.LANDING"))
+    }
+
+    @Test
+    fun `settings wiring routes output folder key backup with a title-only toolbar`() {
         val source = mainActivitySource()
         val wireSettings = sourceBlock(source, "private fun wireSettings()")
-        assertTrue(
-            "settings toolbar back returns to landing",
-            wireSettings.contains("R.id.toolbar_settings") && wireSettings.contains("HomeScreen.LANDING"),
+        // Scope addition: no back arrow on a dock screen; the dock is the chrome.
+        assertFalse(
+            "the settings toolbar must not wire a back icon",
+            wireSettings.contains("R.id.toolbar_settings"),
         )
         assertTrue(
             "output folder entry uses the SAF tree route",

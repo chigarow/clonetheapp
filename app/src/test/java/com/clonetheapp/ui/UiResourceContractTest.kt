@@ -270,10 +270,12 @@ class UiResourceContractTest {
     @Test fun `pinned layout IDs remain present`() {
         val inventory = mapOf(
             "screen_picker" to setOf("toolbar_picker", "til_search", "txt_search_picker", "chip_group_source", "chip_mode_apps", "chip_mode_files", "group_file_cards", "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty"),
-            "screen_home" to setOf("home_scroll", "toolbar_home", "card_home_hero", "img_home_brand", "txt_home_hero_title", "txt_home_hero_support", "btn_clone_file", "strip_recent", "home_dock", "dock_home", "dock_clone", "dock_history", "dock_settings"),
+            // D16: screen_home is scroll-only; the shell owns the container and the dock.
+            "screen_home" to setOf("home_scroll", "toolbar_home", "card_home_hero", "img_home_brand", "txt_home_hero_title", "txt_home_hero_support", "btn_clone_file", "strip_recent"),
+            "activity_shell" to setOf("content_container", "home_dock", "dock_items_row", "dock_indicator", "dock_home", "dock_clone", "dock_history", "dock_settings"),
             "screen_settings" to setOf("toolbar_settings", "settings_output_folder", "settings_key_backup"),
             "row_recent" to setOf("img_recent_icon", "txt_recent_label", "txt_recent_status"),
-            "screen_history" to setOf("btn_history_back", "txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
+            "screen_history" to setOf("txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
             "row_history" to setOf("txt_history_label", "txt_history_subtitle", "txt_history_status", "btn_history_update"),
             "screen_form" to setOf("txt_form_title", "form_panel", "card_source_summary", "txt_source_name", "txt_source_pkg", "txt_output_dir", "edt_package", "chip_suggest_package", "edt_label", "chip_suggest_label", "swt_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run", "steps_pipeline", "txt_step_0", "txt_step_1", "txt_step_2", "txt_step_3", "txt_step_4", "txt_step_5"),
             "screen_result" to setOf("banner_result_state", "img_result_state", "txt_result_title", "txt_result_artifact", "txt_result_block", "txt_result_storage", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
@@ -501,8 +503,9 @@ class UiResourceContractTest {
         // D2: app-namespace title; android:title stays absent.
         assertEquals("@string/picker_title", toolbar.getAttributeNS(app, "title"))
         assertEquals("android:title must stay absent", "", toolbar.getAttributeNS(android, "title"))
-        assertTrue("picker toolbar carries a back navigation icon",
-            toolbar.getAttributeNS(app, "navigationIcon").isNotEmpty())
+        // Scope addition: the dock is the chrome on this screen, so no back arrow.
+        assertEquals("picker toolbar must carry NO back navigation icon",
+            "", toolbar.getAttributeNS(app, "navigationIcon"))
         assertEquals("toolbar_picker 48dp target", "48dp", toolbar.getAttributeNS(android, "minHeight"))
         // Plain text field search replaces the MDC SearchBar/SearchView pair.
         val til = byId("til_search")
@@ -579,7 +582,6 @@ class UiResourceContractTest {
         }
         fun byId(layout: String, id: String) = views(layout).first { it.getAttributeNS(android, "id") == "@+id/$id" }
         for ((layout, id) in listOf(
-            "layout/screen_history.xml" to "btn_history_back",
             "layout/screen_history.xml" to "btn_history_clear",
             "layout/row_history.xml" to "btn_history_update",
         )) {
@@ -604,8 +606,13 @@ class UiResourceContractTest {
             }.toSet()
         }
         assertTrue(
-            "header scroll wraps back, clear, search and sort controls",
-            headerIds.containsAll(setOf("btn_history_back", "btn_history_clear", "inp_history_search", "spr_history_sort")),
+            "header scroll wraps clear, search and sort controls",
+            headerIds.containsAll(setOf("btn_history_clear", "inp_history_search", "spr_history_sort")),
+        )
+        // Scope addition: the dock is the chrome, so history has no back button up top.
+        assertTrue(
+            "history must carry NO back button on top (beta rev-9 user order)",
+            views("layout/screen_history.xml").none { it.getAttributeNS(android, "id") == "@+id/btn_history_back" },
         )
         val pill = byId("layout/row_history.xml", "txt_history_status")
         assertEquals("status pill must wrap at 200% font (no maxLines cap)", "", pill.getAttributeNS(android, "maxLines"))
@@ -716,7 +723,7 @@ class UiResourceContractTest {
             writes.single().contains("installProgressVisible(state)"))
     }
 
-    @Test fun `home landing pins outer frame scroll child dock and recent row`() {
+    @Test fun `home landing pins nested scroll root hero and recent row`() {
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder()
         val android = "http://schemas.android.com/apk/res/android"
@@ -725,8 +732,9 @@ class UiResourceContractTest {
         assertTrue("screen_home.xml missing", file.isFile)
         val doc = parser.parse(file)
         val root = doc.documentElement
-        // D13: outer FrameLayout; the dock floats outside the scroll container.
-        assertEquals("FrameLayout", root.tagName)
+        // D16 (supersedes D13): a plain NestedScrollView root; no shell, no dock, no double wrap.
+        assertEquals("androidx.core.widget.NestedScrollView", root.tagName)
+        assertEquals("home_scroll", root.getAttributeNS(android, "id").removePrefix("@+id/"))
         assertEquals("match_parent", root.getAttributeNS(android, "layout_width"))
         assertEquals("match_parent", root.getAttributeNS(android, "layout_height"))
         val elements = root.getElementsByTagName("*")
@@ -741,17 +749,16 @@ class UiResourceContractTest {
             }
             return false
         }
+        // The dock moved out to activity_shell; the landing screen carries none of it.
+        for (id in listOf("home_dock", "dock_items_row", "dock_indicator", "dock_home", "dock_clone", "dock_history", "dock_settings")) {
+            assertTrue("screen_home must not carry the dock id $id", views.none { bareId(it) == id })
+        }
         assertTrue("btn_clone_app must be removed (dock is the single clone entry)",
             views.none { bareId(it) == "btn_clone_app" })
         assertTrue("btn_open_history must be removed (dock owns history)",
             views.none { bareId(it) == "btn_open_history" })
-        val scroll = byId("home_scroll")
-        assertEquals("androidx.core.widget.NestedScrollView", scroll.tagName)
-        assertEquals(root, scroll.parentNode)
-        assertEquals("match_parent", scroll.getAttributeNS(android, "layout_width"))
-        assertEquals("match_parent", scroll.getAttributeNS(android, "layout_height"))
-        assertEquals("true", scroll.getAttributeNS(android, "fillViewport"))
-        var content: org.w3c.dom.Node? = scroll.firstChild
+        assertEquals("true", root.getAttributeNS(android, "fillViewport"))
+        var content: org.w3c.dom.Node? = root.firstChild
         while (content !is org.w3c.dom.Element && content != null) content = content.nextSibling
         // beta rev-8: bottom padding clears the floating dock at 200% font.
         assertEquals("128dp", (content as org.w3c.dom.Element).getAttributeNS(android, "paddingBottom"))
@@ -786,70 +793,10 @@ class UiResourceContractTest {
         assertEquals("vertical", strip.getAttributeNS(android, "orientation"))
         assertEquals("gone", strip.getAttributeNS(android, "visibility"))
         assertTrue("recent strip stays inside the scroll container", isInside("strip_recent", "home_scroll"))
-        // D13: floating pill dock, detached from edges, outside the scroll container.
-        val dock = byId("home_dock")
-        assertEquals("com.google.android.material.card.MaterialCardView", dock.tagName)
-        assertEquals(root, dock.parentNode)
-        assertTrue("dock must sit outside the scroll container", !isInside("home_dock", "home_scroll"))
-        assertEquals("bottom", dock.getAttributeNS(android, "layout_gravity"))
-        assertEquals("16dp", dock.getAttributeNS(android, "layout_marginBottom"))
-        assertTrue("dock is detached from side edges",
-            dock.getAttributeNS(android, "layout_marginStart").isNotEmpty() &&
-                dock.getAttributeNS(android, "layout_marginEnd").isNotEmpty())
-        assertEquals("@style/AppDockPill", dock.getAttributeNS(app, "shapeAppearanceOverlay"))
-        assertEquals("cardCornerRadius must not replace the 50% pill shape",
-            "", dock.getAttributeNS(app, "cardCornerRadius"))
-        assertTrue("dock elevates above content", dock.getAttributeNS(app, "cardElevation").isNotEmpty())
-        val theme = values("themes.xml")
-        val styles = parser.parse(File(resDir, "values/themes.xml")).getElementsByTagName("style")
-        val pill = (0 until styles.length).map { styles.item(it) as org.w3c.dom.Element }
-            .firstOrNull { it.getAttribute("name") == "AppDockPill" }
-        assertTrue("AppDockPill style missing", pill != null)
-        val pillItems = pill!!.getElementsByTagName("item")
-        val pillMap = (0 until pillItems.length).map { pillItems.item(it) as org.w3c.dom.Element }
-            .associate { it.getAttribute("name") to it.textContent.trim() }
-        assertEquals("rounded", pillMap["cornerFamily"])
-        assertEquals("50%", pillMap["cornerSize"])
-        assertTrue("AppDockPill lives in themes.xml", theme.contains("<style name=\"AppDockPill\""))
-        for ((id, label) in mapOf(
-            "dock_home" to "@string/dock_home",
-            "dock_clone" to "@string/dock_clone",
-            "dock_history" to "@string/dock_history",
-            "dock_settings" to "@string/dock_settings",
-        )) {
-            val item = byId(id)
-            assertEquals("$id is a vertical icon-over-label item", "LinearLayout", item.tagName)
-            assertEquals("vertical", item.getAttributeNS(android, "orientation"))
-            assertTrue("$id lives inside the dock", isInside(id, "home_dock"))
-            assertEquals("$id 48dp target", "48dp", item.getAttributeNS(android, "minHeight"))
-            assertEquals("true", item.getAttributeNS(android, "clickable"))
-            val children = (0 until item.childNodes.length).map { item.childNodes.item(it) }
-                .filterIsInstance<org.w3c.dom.Element>()
-            val iconIndex = children.indexOfFirst { it.tagName == "ImageView" }
-            val labelIndex = children.indexOfFirst { it.tagName == "TextView" }
-            assertTrue("$id needs an ImageView above its label", iconIndex >= 0 && labelIndex > iconIndex)
-            assertEquals(label, children[labelIndex].getAttributeNS(android, "text"))
-        }
-        assertEquals("selected HOME item uses the concrete pill highlight",
-            "@drawable/bg_dock_pill", byId("dock_home").getAttributeNS(android, "background"))
-        val pillDrawable = File(resDir, "drawable/bg_dock_pill.xml")
-        assertTrue("bg_dock_pill.xml missing", pillDrawable.isFile)
-        val pillDrawableText = pillDrawable.readText()
-        assertTrue("bg_dock_pill must use concrete colors only", !pillDrawableText.contains("?attr"))
-        assertTrue("bg_dock_pill uses primary_container", pillDrawableText.contains("@color/primary_container"))
-        for (icon in listOf("ic_dock_home", "ic_dock_clone", "ic_dock_history", "ic_dock_settings")) {
-            val iconFile = File(resDir, "drawable/$icon.xml")
-            assertTrue("$icon.xml missing", iconFile.isFile)
-            assertTrue("$icon must use concrete colors only", !iconFile.readText().contains("?attr"))
-        }
         val strings = values("strings.xml")
         for ((name, text) in listOf(
             "home_hero_title" to "Clone any app on this device",
             "home_clone_file" to "From APK file",
-            "dock_home" to "Home",
-            "dock_clone" to "Clone",
-            "dock_history" to "History",
-            "dock_settings" to "Settings",
         )) {
             assertTrue("strings.xml pin $name", strings.contains("<string name=\"$name\">$text</string>"))
         }
@@ -868,7 +815,184 @@ class UiResourceContractTest {
         assertEquals("TextView", rowById("txt_recent_status").tagName)
     }
 
-    @Test fun `settings screen pins toolbar back and the two promoted entries`() {
+    /** D16/D17/D18: the shell owns the content container, the dock and the pill indicator. */
+    @Test fun `activity shell hosts the persistent dock and the pill indicator`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val app = "http://schemas.android.com/apk/res-auto"
+        val file = File(resDir, "layout/activity_shell.xml")
+        assertTrue("activity_shell.xml missing", file.isFile)
+        val doc = parser.parse(file)
+        val root = doc.documentElement
+        assertEquals("FrameLayout", root.tagName)
+        assertEquals("match_parent", root.getAttributeNS(android, "layout_width"))
+        assertEquals("match_parent", root.getAttributeNS(android, "layout_height"))
+        val elements = root.getElementsByTagName("*")
+        val views = listOf(root) + (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        fun bareId(view: org.w3c.dom.Element) = view.getAttributeNS(android, "id").removePrefix("@+id/")
+        fun byId(id: String) = views.first { bareId(it) == id }
+        fun isInside(id: String, ancestorId: String): Boolean {
+            var node = byId(id).parentNode
+            while (node is org.w3c.dom.Element) {
+                if (bareId(node) == ancestorId) return true
+                node = node.parentNode
+            }
+            return false
+        }
+        val pinned = setOf(
+            "content_container", "home_dock", "dock_items_row", "dock_indicator",
+            "dock_home", "dock_clone", "dock_history", "dock_settings",
+        )
+        val present = views.mapNotNull {
+            it.getAttributeNS(android, "id").takeIf { id -> id.startsWith("@+id/") }?.removePrefix("@+id/")
+        }.toSet()
+        assertTrue("activity_shell missing IDs: ${pinned - present}", present.containsAll(pinned))
+        // Every screen inflates into content_container; the dock floats beside it, never inside it.
+        val container = byId("content_container")
+        assertEquals("FrameLayout", container.tagName)
+        assertEquals("match_parent", container.getAttributeNS(android, "layout_width"))
+        assertEquals("match_parent", container.getAttributeNS(android, "layout_height"))
+        assertEquals(root, container.parentNode)
+        val dock = byId("home_dock")
+        assertEquals("com.google.android.material.card.MaterialCardView", dock.tagName)
+        assertEquals(root, dock.parentNode)
+        assertTrue("the dock must live outside the content container", !isInside("home_dock", "content_container"))
+        // The dock keeps its look: bottom anchored, detached margins, elevation, 50% pill corners.
+        assertEquals("bottom", dock.getAttributeNS(android, "layout_gravity"))
+        assertEquals("16dp", dock.getAttributeNS(android, "layout_marginBottom"))
+        assertTrue("dock is detached from side edges",
+            dock.getAttributeNS(android, "layout_marginStart").isNotEmpty() &&
+                dock.getAttributeNS(android, "layout_marginEnd").isNotEmpty())
+        assertEquals("@style/AppDockPill", dock.getAttributeNS(app, "shapeAppearanceOverlay"))
+        assertEquals("cardCornerRadius must not replace the 50% pill shape",
+            "", dock.getAttributeNS(app, "cardCornerRadius"))
+        assertTrue("dock elevates above content", dock.getAttributeNS(app, "cardElevation").isNotEmpty())
+        val theme = values("themes.xml")
+        val styles = parser.parse(File(resDir, "values/themes.xml")).getElementsByTagName("style")
+        val pillStyle = (0 until styles.length).map { styles.item(it) as org.w3c.dom.Element }
+            .firstOrNull { it.getAttribute("name") == "AppDockPill" }
+        assertTrue("AppDockPill style missing", pillStyle != null)
+        val pillItems = pillStyle!!.getElementsByTagName("item")
+        val pillMap = (0 until pillItems.length).map { pillItems.item(it) as org.w3c.dom.Element }
+            .associate { it.getAttribute("name") to it.textContent.trim() }
+        assertEquals("rounded", pillMap["cornerFamily"])
+        assertEquals("50%", pillMap["cornerSize"])
+        assertTrue("AppDockPill lives in themes.xml", theme.contains("<style name=\"AppDockPill\""))
+        // D18: bg_dock_pill moves to the dedicated indicator behind the items row.
+        val indicator = byId("dock_indicator")
+        assertEquals("View", indicator.tagName)
+        assertEquals("@drawable/bg_dock_pill", indicator.getAttributeNS(android, "background"))
+        val itemsRow = byId("dock_items_row")
+        assertEquals("LinearLayout", itemsRow.tagName)
+        assertEquals("horizontal", itemsRow.getAttributeNS(android, "orientation"))
+        assertEquals("the indicator shares the items row container", itemsRow.parentNode, indicator.parentNode)
+        val wrapperChildren = (0 until itemsRow.parentNode.childNodes.length)
+            .map { itemsRow.parentNode.childNodes.item(it) }
+            .filterIsInstance<org.w3c.dom.Element>()
+        assertEquals("the wrapper holds the indicator and the items row only", 2, wrapperChildren.size)
+        assertTrue("the indicator must sit BEHIND the items row",
+            wrapperChildren.indexOf(indicator) < wrapperChildren.indexOf(itemsRow))
+        // Four equal cells, no per-item background, autoSize labels for 200% font.
+        val cellIds = (0 until itemsRow.childNodes.length)
+            .map { itemsRow.childNodes.item(it) }
+            .filterIsInstance<org.w3c.dom.Element>()
+            .map { bareId(it) }
+        assertEquals("the items row keeps four cells in order",
+            listOf("dock_home", "dock_clone", "dock_history", "dock_settings"), cellIds)
+        for (id in cellIds) {
+            val cell = byId(id)
+            assertEquals("$id is a vertical icon-over-label item", "LinearLayout", cell.tagName)
+            assertEquals("vertical", cell.getAttributeNS(android, "orientation"))
+            assertEquals("$id keeps an equal-weight cell", "0dp", cell.getAttributeNS(android, "layout_width"))
+            assertEquals("$id keeps an equal-weight cell", "1", cell.getAttributeNS(android, "layout_weight"))
+            assertEquals("$id 48dp target", "48dp", cell.getAttributeNS(android, "minHeight"))
+            assertEquals("true", cell.getAttributeNS(android, "clickable"))
+            val bg = cell.getAttributeNS(android, "background")
+            assertTrue(
+                "$id carries at most its tap ripple; the pill lives on the indicator (bg=$bg)",
+                bg.isEmpty() || bg == "?attr/selectableItemBackgroundBorderless",
+            )
+            val children = (0 until cell.childNodes.length).map { cell.childNodes.item(it) }
+                .filterIsInstance<org.w3c.dom.Element>()
+            val iconIndex = children.indexOfFirst { it.tagName == "ImageView" }
+            val labelIndex = children.indexOfFirst { it.tagName == "TextView" }
+            assertTrue("$id needs an ImageView above its label", iconIndex >= 0 && labelIndex > iconIndex)
+            val label = children[labelIndex]
+            assertEquals("@string/$id", label.getAttributeNS(android, "text"))
+            // beta rev-9 Minor 5: labels auto-size so the four cells survive 200% font.
+            assertEquals("$id label auto-sizes", "uniform", label.getAttributeNS(android, "autoSizeTextType"))
+            assertEquals("$id label floors at 10sp", "10sp", label.getAttributeNS(android, "autoSizeMinTextSize"))
+            assertEquals("$id label caps at the current 11sp", "11sp", label.getAttributeNS(android, "autoSizeMaxTextSize"))
+        }
+        // bg_dock_pill is used by the indicator and by nothing else.
+        val pillUses = views.filter { it.getAttributeNS(android, "background") == "@drawable/bg_dock_pill" }
+        assertEquals("bg_dock_pill must sit only on the indicator",
+            listOf("dock_indicator"), pillUses.map { bareId(it) })
+        val pillDrawable = File(resDir, "drawable/bg_dock_pill.xml")
+        assertTrue("bg_dock_pill.xml missing", pillDrawable.isFile)
+        val pillDrawableText = pillDrawable.readText()
+        assertTrue("bg_dock_pill must use concrete colors only", !pillDrawableText.contains("?attr"))
+        assertTrue("bg_dock_pill uses primary_container", pillDrawableText.contains("@color/primary_container"))
+        for (icon in listOf("ic_dock_home", "ic_dock_clone", "ic_dock_history", "ic_dock_settings")) {
+            val iconFile = File(resDir, "drawable/$icon.xml")
+            assertTrue("$icon.xml missing", iconFile.isFile)
+            assertTrue("$icon must use concrete colors only", !iconFile.readText().contains("?attr"))
+        }
+        val strings = values("strings.xml")
+        for ((name, text) in listOf(
+            "dock_home" to "Home",
+            "dock_clone" to "Clone",
+            "dock_history" to "History",
+            "dock_settings" to "Settings",
+        )) {
+            assertTrue("strings.xml pin $name", strings.contains("<string name=\"$name\">$text</string>"))
+        }
+        // D18 mechanic, source-scanned: width = itemsRow.width / 4, translationX = index * cellWidth, animated.
+        val mainActivity = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue("the indicator width is measured from the items row",
+            mainActivity.contains("itemsRow.width / 4"))
+        assertTrue("translationX follows index * cellWidth",
+            mainActivity.contains("index * cellWidth"))
+        assertTrue("the pill moves with a ViewPropertyAnimator",
+            mainActivity.contains(".animate().translationX("))
+        assertTrue("the pill animates on a selection change",
+            mainActivity.contains("moveDockIndicator(animate = true)"))
+        assertTrue("item tints switch with the selection",
+            mainActivity.contains("imageTintList"))
+    }
+
+    /** D19: picker and history clear the dock exactly like the landing content does. */
+    @Test fun `picker and history keep the landing dock clearance and settings keeps none`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        fun root(layout: String) = parser.parse(File(resDir, "layout/$layout.xml")).documentElement
+        fun firstElementChild(node: org.w3c.dom.Node): org.w3c.dom.Element? {
+            var child = node.firstChild
+            while (child != null && child !is org.w3c.dom.Element) child = child.nextSibling
+            return child as? org.w3c.dom.Element
+        }
+        fun views(layout: String): List<org.w3c.dom.Element> {
+            val elements = root(layout).getElementsByTagName("*")
+            return (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        }
+        val clearance = firstElementChild(root("screen_home"))!!.getAttributeNS(android, "paddingBottom")
+        assertEquals("landing keeps its dock clearance", "128dp", clearance)
+        val pickerContent = views("screen_picker")
+            .first { it.getAttributeNS(android, "layout_below").isNotEmpty() }
+        assertEquals("picker rows must not rest under the dock", clearance,
+            pickerContent.getAttributeNS(android, "paddingBottom"))
+        assertEquals("history rows must not rest under the dock", clearance,
+            root("screen_history").getAttributeNS(android, "paddingBottom"))
+        assertEquals("settings keeps NO extra clearance (beta rev-9 Minor 4)", "",
+            root("screen_settings").getAttributeNS(android, "paddingBottom"))
+    }
+
+    @Test fun `settings screen pins a title-only toolbar and the two promoted entries`() {
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder()
         val android = "http://schemas.android.com/apk/res/android"
@@ -891,7 +1015,9 @@ class UiResourceContractTest {
         assertEquals("com.google.android.material.appbar.MaterialToolbar", toolbar.tagName)
         assertEquals("@string/settings_title", toolbar.getAttributeNS(app, "title"))
         assertEquals("android:title must stay absent", "", toolbar.getAttributeNS(android, "title"))
-        assertEquals("@drawable/ic_arrow_back", toolbar.getAttributeNS(app, "navigationIcon"))
+        // Scope addition: the dock is the chrome on this screen, so no back arrow.
+        assertEquals("settings toolbar must carry NO back navigation icon",
+            "", toolbar.getAttributeNS(app, "navigationIcon"))
         assertEquals("48dp", toolbar.getAttributeNS(android, "minHeight"))
         for ((id, label) in mapOf(
             "settings_output_folder" to "@string/settings_output_folder",
