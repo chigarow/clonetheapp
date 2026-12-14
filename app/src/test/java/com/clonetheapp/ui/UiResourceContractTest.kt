@@ -170,7 +170,7 @@ class UiResourceContractTest {
             "screen_history" to setOf("btn_history_back", "txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
             "row_history" to setOf("txt_history_label", "txt_history_subtitle", "txt_history_status", "btn_history_update"),
             "screen_form" to setOf("txt_form_title", "form_panel", "txt_source_name", "txt_source_pkg", "edt_package", "edt_label", "chk_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run"),
-            "screen_result" to setOf("txt_result_title", "txt_result_artifact", "txt_result_block", "txt_result_storage", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
+            "screen_result" to setOf("banner_result_state", "img_result_state", "txt_result_title", "txt_result_artifact", "txt_result_block", "txt_result_storage", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
             "dialog_key_backup" to setOf("edt_export_passphrase", "btn_export_key", "edt_import_passphrase", "btn_import_key"),
             "dialog_app_picker" to setOf("edt_search", "list_apps", "txt_picker_empty"),
             "row_installed_app" to setOf("img_app_icon", "txt_app_label", "txt_app_subtitle", "txt_app_split_badge"),
@@ -367,6 +367,62 @@ class UiResourceContractTest {
         assertEquals("?attr/textAppearanceHeadlineSmall", byId("layout/screen_sources.xml", "txt_sources_title").getAttributeNS(android, "textAppearance"))
         assertEquals("?attr/textAppearanceBodyMedium", byId("layout/screen_sources.xml", "txt_sources_hint").getAttributeNS(android, "textAppearance"))
         assertTrue("screen_sources colors must go through ?attr only", !File(resDir, "layout/screen_sources.xml").readText().contains("@color/"))
+    }
+
+    @Test fun `result banner holds only title and icon and spinner tokens are pinned`() {
+        // Task 5: banner contrast gates (on-container on container, 4.5) + spinner indicator/track (3.0).
+        assertContrast("#9CF2E4", "#17453E", 4.5)
+        assertContrast("#FFDAD6", "#4A1519", 4.5)
+        assertContrast("#2DD4BE", "#17453E", 3.0)
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val app = "http://schemas.android.com/apk/res-auto"
+        val elements = parser.parse(File(resDir, "layout/screen_result.xml")).getElementsByTagName("*").let { nodes ->
+            (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }
+        }
+        fun byId(id: String) = elements.first { it.getAttributeNS(android, "id") == "@+id/$id" }
+        val banner = byId("banner_result_state")
+        val childIds = (0 until banner.childNodes.length).mapNotNull { index ->
+            (banner.childNodes.item(index) as? org.w3c.dom.Element)
+                ?.getAttributeNS(android, "id")?.removePrefix("@+id/")
+        }.toSet()
+        assertEquals("banner holds ONLY the state title + status icon",
+            setOf("img_result_state", "txt_result_title"), childIds)
+        // Error lines stay outside the banner with error text color (parent chain never enters the banner).
+        for (id in listOf("txt_result_block", "txt_result_storage")) {
+            var ancestor = byId(id).parentNode
+            while (ancestor is org.w3c.dom.Element) {
+                assertTrue("$id must stay outside banner_result_state",
+                    ancestor.getAttributeNS(android, "id") != "@+id/banner_result_state")
+                ancestor = ancestor.parentNode
+            }
+            assertEquals("$id error text stays colorError", "?attr/colorError",
+                byId(id).getAttributeNS(android, "textColor"))
+        }
+        val spinner = byId("progress_install")
+        assertEquals("com.google.android.material.progressindicator.LinearProgressIndicator", spinner.tagName)
+        assertEquals("true", spinner.getAttributeNS(android, "indeterminate"))
+        assertEquals("?attr/colorPrimary", spinner.getAttributeNS(app, "indicatorColor"))
+        assertEquals("?attr/colorPrimaryContainer", spinner.getAttributeNS(app, "trackColor"))
+        // Button ladder preserved + all four match_parent result buttons escape the 320dp M3 cap.
+        assertEquals("@style/Widget.Material3.Button", byId("btn_install").getAttribute("style"))
+        assertEquals("@style/Widget.Material3.Button.TonalButton", byId("btn_keep").getAttribute("style"))
+        assertEquals("@style/Widget.Material3.Button.OutlinedButton", byId("btn_export").getAttribute("style"))
+        for (id in listOf("btn_install", "btn_keep", "btn_export", "btn_new_clone")) {
+            assertEquals("$id must escape the 320dp M3 cap", "@null", byId(id).getAttributeNS(android, "maxWidth"))
+        }
+    }
+
+    @Test fun `install spinner visibility has one conditional writer`() {
+        val mainActivity = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+        ).first { it.isFile }
+        val writes = mainActivity.readLines().filter { it.contains("installProgress.visibility") }
+        assertEquals("progress_install visibility written exactly once:\n${writes.joinToString("\n")}", 1, writes.size)
+        assertTrue("the single spinner write must go through installProgressVisible(state): ${writes.single()}",
+            writes.single().contains("installProgressVisible(state)"))
     }
 
     @Test fun `pinned screen layouts exist`() {

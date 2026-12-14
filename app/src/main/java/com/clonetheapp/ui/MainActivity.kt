@@ -8,6 +8,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -18,6 +20,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.ProgressBar
@@ -50,6 +53,7 @@ import com.clonetheapp.preflight.PreflightProbe
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -378,7 +382,25 @@ class MainActivity : AppCompatActivity() {
         val artifactView = findViewById<TextView>(R.id.txt_result_artifact)
         val installProgress = findViewById<View>(R.id.progress_install)
         val buttons = listOf(R.id.btn_install, R.id.btn_keep, R.id.btn_export).map { findViewById<Button>(it) }
-        installProgress.visibility = View.GONE
+        // Task 5: banner holds ONLY title + icon; error lines stay outside with colorError.
+        val banner = findViewById<View>(R.id.banner_result_state)
+        val bannerAttr = resultBannerColor(state)
+        banner.setBackgroundColor(
+            if (bannerAttr == 0) Color.TRANSPARENT else MaterialColors.getColor(banner, bannerAttr),
+        )
+        val onBannerColor = MaterialColors.getColor(
+            banner,
+            when (bannerAttr) {
+                com.google.android.material.R.attr.colorPrimaryContainer ->
+                    com.google.android.material.R.attr.colorOnPrimaryContainer
+                com.google.android.material.R.attr.colorErrorContainer ->
+                    com.google.android.material.R.attr.colorOnErrorContainer
+                else -> com.google.android.material.R.attr.colorOnSurface
+            },
+        )
+        title.setTextColor(onBannerColor)
+        findViewById<ImageView>(R.id.img_result_state).imageTintList = ColorStateList.valueOf(onBannerColor)
+        installProgress.visibility = if (installProgressVisible(state)) View.VISIBLE else View.GONE
         block.visibility = View.GONE
         storage.visibility = View.GONE
         // F3: reset the terminal; only a result carrying a run trail shows it again.
@@ -531,6 +553,16 @@ internal fun platformInstalledFacts(context: Context, clonePackage: String): Ins
  */
 internal fun installLaunchAction(state: CloneState, consumed: Boolean): android.content.IntentSender? =
     if (state is CloneState.InstallPending && !consumed) state.intentSender else null
+
+/** Task 5: the install spinner shows ONLY in InstallPending; renderResult's single write goes through this. */
+internal fun installProgressVisible(state: CloneState): Boolean = state is CloneState.InstallPending
+
+/** Task 5: banner container attr by state (0 = transparent/absent); Done/Failed only. */
+internal fun resultBannerColor(state: CloneState): Int = when (state) {
+    is CloneState.Done -> com.google.android.material.R.attr.colorPrimaryContainer
+    is CloneState.Failed -> com.google.android.material.R.attr.colorErrorContainer
+    else -> 0
+}
 
 /** B5: installed-clone facts; [signerKeyId] null = unknown (empty history / multiple signers). */
 internal data class InstalledFacts(val versionCode: Long?, val signerKeyId: String?, val hasMultipleSigners: Boolean)
