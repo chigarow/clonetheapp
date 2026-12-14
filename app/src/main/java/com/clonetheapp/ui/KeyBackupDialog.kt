@@ -8,7 +8,6 @@ import android.widget.EditText
 import android.widget.Toast
 import com.clonetheapp.R
 import com.clonetheapp.adapters.CANCELED_PICK_DETAIL
-import com.clonetheapp.adapters.KeyBackupManager
 
 /**
  * B8/A13 (round 3): read a field's characters straight into a CharArray with no
@@ -21,14 +20,15 @@ internal fun CharSequence.toSecretChars(): CharArray = CharArray(length) { this[
 
 /**
  * Reachable key-backup entry point (spec section 5 v1 UI): export with a
- * passphrase or import from a previously exported file. Wired to the
- * [KeyBackupManager] seam.
+ * passphrase or import from a previously exported file. Task 7: the dialog
+ * reads and drives the retained [CloneViewModel] (busy state via
+ * [keyBackupControls]); it owns no pending operation state of its own.
  * B6/B8: the triggering control is disabled while its request is in flight,
  * both fields are cleared when an action completes and on dismiss, and a
  * canceled SAF pick re-enables silently (no error toast).
  */
 object KeyBackupDialog {
-    fun show(context: Context, manager: KeyBackupManager) {
+    fun show(context: Context, vm: CloneViewModel) {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_key_backup, null)
         val exportPass = view.findViewById<EditText>(R.id.edt_export_passphrase)
         val importPass = view.findViewById<EditText>(R.id.edt_import_passphrase)
@@ -44,9 +44,12 @@ object KeyBackupDialog {
             ).show()
         }
 
-        fun setBusy(busy: Boolean) {
-            exportButton.isEnabled = !busy
-            importButton.isEnabled = !busy
+        // Task 7: enablement always derives from the retained VM busy flag,
+        // so a dialog shown after a recreation reflects the in-flight state.
+        fun syncControls() {
+            val controls = keyBackupControls(vm.keyBackupBusy)
+            exportButton.isEnabled = controls.exportEnabled
+            importButton.isEnabled = controls.importEnabled
         }
 
         val dialog = MaterialAlertDialogBuilder(context)
@@ -56,28 +59,31 @@ object KeyBackupDialog {
             .create()
 
         exportButton.setOnClickListener {
-            setBusy(true) // no superseding request while one is in flight
-            manager.export(exportPass.text.toSecretChars()) { result ->
+            vm.startKeyBackupExport(exportPass.text.toSecretChars()) { result ->
                 exportPass.text?.clear()
                 importPass.text?.clear()
-                setBusy(false)
+                syncControls()
                 report(result, R.string.key_exported)
             }
+            syncControls() // no superseding request while one is in flight
         }
         importButton.setOnClickListener {
-            setBusy(true)
-            manager.import(importPass.text.toSecretChars()) { result ->
+            vm.startKeyBackupImport(importPass.text.toSecretChars()) { result ->
                 exportPass.text?.clear()
                 importPass.text?.clear()
-                setBusy(false)
+                syncControls()
                 report(result, R.string.key_imported)
             }
+            syncControls()
         }
         // B8: the fields never outlive the action, whatever closes the dialog.
+        // Only the EditTexts are cleared here; the VM pending passphrase is a
+        // separate copy and survives a rotation dismiss (Task 7).
         dialog.setOnDismissListener {
             exportPass.text?.clear()
             importPass.text?.clear()
         }
+        syncControls()
         dialog.show()
     }
 }

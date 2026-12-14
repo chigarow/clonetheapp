@@ -12,7 +12,9 @@ import com.clonetheapp.adapters.InstallIntent
 import com.clonetheapp.adapters.InstallOutcome
 import com.clonetheapp.adapters.InstalledPackageFacts
 import com.clonetheapp.adapters.PickDelivery
+import com.clonetheapp.adapters.CANCELED_PICK_DETAIL
 import com.clonetheapp.adapters.InstalledAppsAdapter
+import com.clonetheapp.adapters.KeyBackupManager
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.SafAdapter
 import com.clonetheapp.core.container.CloneArtifact
@@ -85,6 +87,43 @@ class CloneViewModelTest {
         }
     }
 
+    /** Task 7 fake: holds every callback so a test releases it after a rebind. */
+    private class FakeKeyBackupManager : KeyBackupManager {
+        var launchCount = 0
+        var exportPassphrase: CharArray? = null
+        var importUri: Any? = null
+        var importPassphrase: CharArray? = null
+        private var exportCallback: ((Result<Unit>) -> Unit)? = null
+        private var importCallback: ((Result<Unit>) -> Unit)? = null
+
+        override fun export(passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
+            exportPassphrase = passphrase
+            exportCallback = onResult
+        }
+
+        override fun launchImportPick() {
+            launchCount += 1
+        }
+
+        override fun importPicked(uri: Any?, passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
+            importUri = uri
+            importPassphrase = passphrase
+            importCallback = onResult
+        }
+
+        fun releaseExport(result: Result<Unit> = Result.success(Unit)) {
+            val callback = exportCallback
+            exportCallback = null
+            callback?.invoke(result)
+        }
+
+        fun releaseImport(result: Result<Unit> = Result.success(Unit)) {
+            val callback = importCallback
+            importCallback = null
+            callback?.invoke(result)
+        }
+    }
+
     private val fakeOutput = object : OutputStore {
         override fun keep(artifact: CloneArtifact): List<File> = listOf(
             when (artifact) {
@@ -112,6 +151,7 @@ class CloneViewModelTest {
         releaseArtifact: (CloneArtifact) -> Unit = {},
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         history: HistoryStore = CloneHistoryStore(File.createTempFile("clone-history", ".json")),
+        keyBackupManager: KeyBackupManager = FakeKeyBackupManager(),
         runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit, (PipelineEvent) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
         machine = machine,
@@ -125,6 +165,7 @@ class CloneViewModelTest {
         releaseArtifact = releaseArtifact,
         artifactFacts = artifactFacts,
         history = history,
+        keyBackupManager = keyBackupManager,
     )
 
     /** Setup shorthand for the helper VMs: issue a pick and deliver it inline. */
@@ -932,6 +973,72 @@ class CloneViewModelTest {
         held.single()(ExportOutcome.Failed(ErrorCode.OUTPUT_WRITE_FAILED))
 
         assertEquals("a late export result must never render through a finished VM", before, updates)
+    }
+
+    // --- Task 7: key-backup operation state lives in the retained VM ---
+
+    @Test fun `key backup controls disable both buttons while busy`() {
+        assertEquals(KeyBackupControls(exportEnabled = true, importEnabled = true), keyBackupControls(busy = false))
+        assertEquals(KeyBackupControls(exportEnabled = false, importEnabled = false), keyBackupControls(busy = true))
+    }
+
+    @Test fun `key backup export busy survives a rebind`() {
+        val beforeRecreation = FakeKeyBackupManager()
+        val vm = vm(keyBackupManager = beforeRecreation)
+        var result: Result<Unit>? = null
+        vm.startKeyBackupExport("secret".toCharArray()) { result = it }
+        assertTrue("export must mark the VM busy", vm.keyBackupBusy)
+
+        vm.rebind(FakeSaf(), fakeOutput, FakeKeyBackupManager(), instantRun) // simulated recreation
+
+        assertTrue("busy must survive recreation inside the retained VM", vm.keyBackupBusy)
+        beforeRecreation.releaseExport()
+        assertFalse("completion must clear the busy flag", vm.keyBackupBusy)
+        assertEquals("the held callback must land through the retained VM", true, result?.isSuccess)
+    }
+
+    @Test fun `key backup import survives a rebind and completes from the picked uri`() {
+        val beforeRecreation = FakeKeyBackupManager()
+        val vm = vm(keyBackupManager = beforeRecreation)
+        var result: Result<Unit>? = null
+        val passphrase = "secret".toCharArray()
+        vm.startKeyBackupImport(passphrase) { result = it }
+        assertTrue(vm.keyBackupBusy)
+        assertTrue("the pending import must sit in the retained VM", vm.hasPendingKeyBackupImport)
+        assertEquals("the pick must launch through the seam", 1, beforeRecreation.launchCount)
+
+        val afterRecreation = FakeKeyBackupManager()
+        vm.rebind(FakeSaf(), fakeOutput, afterRecreation, instantRun) // simulated recreation
+
+        assertTrue("busy must survive recreation", vm.keyBackupBusy)
+        assertTrue("the pending import must survive recreation", vm.hasPendingKeyBackupImport)
+        vm.onKeyBackupPicked("content://key-backup.bin")
+
+        assertEquals("the picked uri must reach the rebound manager via the VM", "content://key-backup.bin", afterRecreation.importUri)
+        assertEquals("secret", afterRecreation.importPassphrase?.let { String(it) })
+        assertTrue("busy stays until the import completes", vm.keyBackupBusy)
+        afterRecreation.releaseImport()
+
+        assertFalse(vm.keyBackupBusy)
+        assertFalse("completion must drop the pending import", vm.hasPendingKeyBackupImport)
+        assertEquals(true, result?.isSuccess)
+        assertTrue("the passphrase must be zeroed on completion", passphrase.all { it == '\u0000' })
+    }
+
+    @Test fun `a canceled key backup pick clears the pending import`() {
+        val fake = FakeKeyBackupManager()
+        val vm = vm(keyBackupManager = fake)
+        var result: Result<Unit>? = null
+        val passphrase = "secret".toCharArray()
+        vm.startKeyBackupImport(passphrase) { result = it }
+        vm.rebind(FakeSaf(), fakeOutput, FakeKeyBackupManager(), instantRun)
+        vm.onKeyBackupPicked(null)
+
+        assertFalse("a canceled pick must re-enable the controls", vm.keyBackupBusy)
+        assertFalse(vm.hasPendingKeyBackupImport)
+        assertEquals(CANCELED_PICK_DETAIL, result?.exceptionOrNull()?.message)
+        assertTrue("the passphrase slot must be zeroed on cancel", passphrase.all { it == '\u0000' })
+        assertNull("a canceled pick never reaches the manager crypto", fake.importPassphrase)
     }
 
     // --- R3-6 (round 3): a new Done episode starts without the previous storage error ---

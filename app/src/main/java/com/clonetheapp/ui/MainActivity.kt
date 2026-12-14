@@ -83,7 +83,12 @@ class MainActivity : AppCompatActivity() {
     // does not register a second status receiver.
     private val installAdapter by lazy { AppInstallChain.get(applicationContext) }
     private val output by lazy { AndroidOutputStore(this) }
-    private val keys by lazy { AndroidKeyBackupManager(this) }
+    // Task 7: Activity-free manager (app context); the launcher lambda is the
+    // one place the Activity result contract is used, and rebind swaps it to
+    // the recreated Activity's lambda along with the manager.
+    private val keys by lazy {
+        AndroidKeyBackupManager(applicationContext) { intent, code -> startActivityForResult(intent, code) }
+    }
 
     private val pipeline = ClonePipeline(keyStore = { CloneKeyStore.loadOrCreate(keysDir()) })
 
@@ -142,10 +147,13 @@ class MainActivity : AppCompatActivity() {
             // A11/R3-10: orphaned durable member batches (cacheDir) are never live.
             durableRoot = cacheDir,
             history = CloneHistoryStore(CloneHistoryStore.fileFor(filesDir)),
+            keyBackupManager = keys,
         )
         // B1: a recreated Activity adopts the live VM (state + running pipeline +
         // pending install survive) and rebinds the Activity-bound seams to itself.
-        if (retained != null) retained.rebind(realSaf, output, realRun)
+        // Task 7: the key-backup manager (and its pick launcher) rebinds too,
+        // while its pending state stays inside the retained VM.
+        if (retained != null) retained.rebind(realSaf, output, keys, realRun)
         onBackPressedDispatcher.addCallback(this, historyBack)
         bindSinks()
         render()
@@ -170,7 +178,8 @@ class MainActivity : AppCompatActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
-            AndroidKeyBackupManager.REQUEST_PICK_BACKUP -> keys.onPicked(data?.data)
+            // Task 7: routing only; the pending import lives in the retained VM.
+            AndroidKeyBackupManager.REQUEST_PICK_BACKUP -> vm.onKeyBackupPicked(data?.data)
             AndroidOutputStore.REQUEST_EXPORT -> output.onExportPicked(data?.data)
             AndroidOutputStore.REQUEST_TREE -> output.onTreePicked(data?.data)
             SafSourceAdapter.REQUEST_PICK_APK -> {
@@ -468,7 +477,7 @@ class MainActivity : AppCompatActivity() {
     private fun showOverflow(anchor: View) {
         PopupMenu(this, anchor).apply {
             menu.add(getString(R.string.key_backup)).setOnMenuItemClickListener {
-                KeyBackupDialog.show(this@MainActivity, keys)
+                KeyBackupDialog.show(this@MainActivity, vm)
                 true
             }
             // Council B3: first-use output-folder affordance, mirroring the key-backup entry.

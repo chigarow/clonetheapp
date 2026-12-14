@@ -1,6 +1,7 @@
 package com.clonetheapp.ui
 
 import com.clonetheapp.adapters.AppEntry
+import com.clonetheapp.adapters.CANCELED_PICK_DETAIL
 import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.ExpectedInstallFacts
 import com.clonetheapp.adapters.HistoryEntry
@@ -12,8 +13,11 @@ import com.clonetheapp.adapters.InstallOutcome
 import com.clonetheapp.adapters.InstallReconciler
 import com.clonetheapp.adapters.InstalledAppsAdapter
 import com.clonetheapp.adapters.InstalledPackageFacts
+import com.clonetheapp.adapters.KEY_BACKUP_FILE_NAME
+import com.clonetheapp.adapters.KeyBackupManager
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.SafAdapter
+import com.clonetheapp.adapters.UnavailableKeyBackupManager
 import com.clonetheapp.adapters.artifactInstallFacts
 import com.clonetheapp.adapters.sanitizeStatusMessage
 import com.clonetheapp.core.container.ApkSource
@@ -73,6 +77,12 @@ class CloneViewModel(
     private val history: HistoryStore = CloneHistoryStore(
         File(System.getProperty("java.io.tmpdir"), "clone-history-${System.nanoTime()}.json"),
     ),
+    /**
+     * Task 7: key-backup seam, rebound on recreation like the other
+     * Activity-bound adapters. The default keeps every existing call site
+     * compiling (and key backup inert) when no manager is injected.
+     */
+    private var keyBackupManager: KeyBackupManager = UnavailableKeyBackupManager,
 ) {
     /** Invoked after every machine transition; the Activity re-renders. */
     var onUpdate: (() -> Unit)? = null
@@ -102,6 +112,28 @@ class CloneViewModel(
     /** B6: an export pick is open; the shell disables the control until the callback. */
     var exportInFlight: Boolean = false
         private set
+
+    /**
+     * Task 7: a key-backup export or import is in flight; the dialog disables
+     * both controls while it holds. Lives here so a recreation cannot lose it.
+     */
+    var keyBackupBusy: Boolean = false
+        private set
+
+    /** Task 7: a key-backup import is parked on the SAF pick (or its crypto). */
+    private var pendingKeyBackupImport: ((Result<Unit>) -> Unit)? = null
+
+    /** Task 7: the pending operation's passphrase copy (B8: zeroed at completion). */
+    private var pendingKeyBackupPassphrase: CharArray? = null
+
+    /** True while the pending import still waits for the SAF result. */
+    private var awaitingKeyBackupPick = false
+
+    /** Whether the pending operation is an import (vs an export). */
+    private var pendingKeyBackupIsImport = false
+
+    /** Whether an import is pending; the dialog/tests read it after a recreation. */
+    val hasPendingKeyBackupImport: Boolean get() = pendingKeyBackupIsImport && pendingKeyBackupImport != null
 
     /** A7: a Keep/Export storage failure keeps Done; the shell surfaces this code and retries. */
     var storageError: ErrorCode? = null
@@ -190,12 +222,20 @@ class CloneViewModel(
     internal fun rebind(
         saf: SafAdapter,
         output: OutputStore,
+        // Task 7: same safe-default treatment as the constructor; omitting it
+        // keeps the current manager. It sits BEFORE runPipeline so existing
+        // trailing-lambda rebind call sites keep compiling unchanged.
+        keyBackupManager: KeyBackupManager? = null,
         runPipeline: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit, onEvent: (PipelineEvent) -> Unit) -> CloneArtifact,
     ) {
         this.saf = saf
         this.output = output
         this.runPipeline = runPipeline
+        if (keyBackupManager != null) this.keyBackupManager = keyBackupManager
         // The old Activity's SAF result can no longer reach this VM: never stay disabled.
+        // Task 7: key-backup state is deliberately NOT reset here; the pending
+        // import, its passphrase and the busy flag survive the recreation and
+        // the picked uri lands through [onKeyBackupPicked] on the new Activity.
         exportInFlight = false
         output.setOnTreeRevoked { e -> scope.launch { onOutputRevoked?.invoke(e) } }
     }
@@ -481,6 +521,13 @@ class CloneViewModel(
      */
     fun dispose() {
         disposed = true
+        // Task 7: a genuine finish must not leave a passphrase copy behind.
+        pendingKeyBackupPassphrase?.fill('\u0000')
+        pendingKeyBackupPassphrase = null
+        pendingKeyBackupImport = null
+        awaitingKeyBackupPick = false
+        pendingKeyBackupIsImport = false
+        keyBackupBusy = false
         runGeneration += 1
         installGeneration += 1
         runJob?.cancel()
@@ -618,6 +665,80 @@ class CloneViewModel(
             }
             onUpdate?.invoke()
         }
+    }
+
+    /**
+     * Task 7: key-backup export entry point. The busy flag and the result
+     * callback live in the retained VM, so a recreation mid-export keeps the
+     * controls disabled and still delivers the result. The manager zeroes
+     * [passphrase] after its crypto call (B8); completion zeroes the VM slot.
+     */
+    fun startKeyBackupExport(passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
+        if (disposed || keyBackupBusy) {
+            passphrase.fill('\u0000')
+            return // B6: no superseding request while one is in flight
+        }
+        keyBackupBusy = true
+        pendingKeyBackupPassphrase = passphrase
+        pendingKeyBackupImport = onResult
+        awaitingKeyBackupPick = false
+        pendingKeyBackupIsImport = false
+        onUpdate?.invoke()
+        keyBackupManager.export(passphrase) { result -> completeKeyBackup(result) }
+    }
+
+    /**
+     * Task 7: key-backup import entry point, split in two. This half stores
+     * the pending import and passphrase in the retained VM and launches the
+     * SAF pick through the manager's Activity-bound launcher; the picked uri
+     * returns through [onKeyBackupPicked], so a rotation while the picker is
+     * up cannot lose the operation.
+     */
+    fun startKeyBackupImport(passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
+        if (disposed || keyBackupBusy) {
+            passphrase.fill('\u0000')
+            return // B6: no superseding request while one is in flight
+        }
+        keyBackupBusy = true
+        pendingKeyBackupPassphrase = passphrase
+        pendingKeyBackupImport = onResult
+        awaitingKeyBackupPick = true
+        pendingKeyBackupIsImport = true
+        onUpdate?.invoke()
+        keyBackupManager.launchImportPick()
+    }
+
+    /**
+     * Task 7: SAF pick delivery for a key-backup import (MainActivity routes
+     * the Activity result here). A canceled pick completes the pending import
+     * as the typed B6 cancel; a picked uri runs the manager crypto. Stray
+     * results (no import awaiting a pick) are dropped.
+     */
+    fun onKeyBackupPicked(uri: Any?) {
+        if (!awaitingKeyBackupPick) return
+        if (uri == null) {
+            completeKeyBackup(
+                Result.failure(CloneException(ErrorCode.INPUT_UNREADABLE, KEY_BACKUP_FILE_NAME, CANCELED_PICK_DETAIL)),
+            )
+            return
+        }
+        awaitingKeyBackupPick = false
+        val passphrase = pendingKeyBackupPassphrase ?: CharArray(0)
+        keyBackupManager.importPicked(uri, passphrase) { result -> completeKeyBackup(result) }
+    }
+
+    /** Task 7: the ONE completion point for a key-backup operation. */
+    private fun completeKeyBackup(result: Result<Unit>) {
+        val callback = pendingKeyBackupImport
+        pendingKeyBackupImport = null
+        awaitingKeyBackupPick = false
+        pendingKeyBackupIsImport = false
+        pendingKeyBackupPassphrase?.fill('\u0000') // B8: the slot never outlives the operation
+        pendingKeyBackupPassphrase = null
+        keyBackupBusy = false
+        if (disposed) return
+        callback?.invoke(result)
+        onUpdate?.invoke()
     }
 
     private var activeSpec: CloneSpec? = null
@@ -898,3 +1019,10 @@ internal fun installBlockText(code: ErrorCode, detail: String?, resolve: (ErrorC
 /** F2: the failed line joins the resolved code, the member and the sanitized detail. */
 internal fun failedBlockText(code: ErrorCode, member: String?, detail: String?, resolve: (ErrorCode) -> String): String =
     listOf(resolve(code), member, detail?.takeIf { it.isNotBlank() }).filterNotNull().joinToString("\n")
+
+/** Task 7: key-backup button enablement derived from the VM busy flag. */
+internal data class KeyBackupControls(val exportEnabled: Boolean, val importEnabled: Boolean)
+
+/** Task 7: both controls stay disabled while a backup operation is in flight (B6). */
+internal fun keyBackupControls(busy: Boolean): KeyBackupControls =
+    KeyBackupControls(exportEnabled = !busy, importEnabled = !busy)
