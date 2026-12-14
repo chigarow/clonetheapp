@@ -430,4 +430,69 @@ class UiResourceContractTest {
             assertTrue("layout $name.xml missing", File(resDir, "layout/$name.xml").isFile)
         }
     }
+
+    @Test fun `key backup dialog uses material fields buttons and split badge tokens`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val app = "http://schemas.android.com/apk/res-auto"
+        fun views(file: File) = parser.parse(file).getElementsByTagName("*").let { nodes ->
+            (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }
+        }
+        fun bareId(view: org.w3c.dom.Element) = view.getAttributeNS(android, "id").removePrefix("@+id/")
+
+        val dialogFile = File(resDir, "layout/dialog_key_backup.xml")
+        val dialog = views(dialogFile)
+        // Exact-tag parse: framework tags only, never a substring match that
+        // would also hit TextInputEditText / MaterialButton subclass tags.
+        assertTrue("no framework EditText tag", dialog.none { it.tagName == "EditText" })
+        assertTrue("no framework Button tag", dialog.none { it.tagName == "Button" })
+        val fields = dialog.filter { it.tagName == "com.google.android.material.textfield.TextInputEditText" }
+        assertEquals(2, fields.size)
+        assertEquals(setOf("edt_export_passphrase", "edt_import_passphrase"), fields.map { bareId(it) }.toSet())
+        val containers = dialog.filter { it.tagName == "com.google.android.material.textfield.TextInputLayout" }
+        assertEquals(2, containers.size)
+        for (container in containers) {
+            assertEquals("@style/AppOutlinedTextInput", container.getAttribute("style"))
+            assertEquals("password toggle shown", "true", container.getAttributeNS(app, "passwordToggleEnabled"))
+        }
+        for (field in fields) {
+            val container = field.parentNode as org.w3c.dom.Element
+            assertEquals("com.google.android.material.textfield.TextInputLayout", container.tagName)
+            assertEquals("@style/AppOutlinedTextInput", container.getAttribute("style"))
+        }
+        assertTrue("no hard-coded 13sp", !dialogFile.readText().contains("13sp"))
+        val hint = dialog.first { it.getAttributeNS(android, "text") == "@string/key_backup_hint" }
+        assertEquals("?attr/textAppearanceBodySmall", hint.getAttributeNS(android, "textAppearance"))
+        val buttons = dialog.filter { it.tagName == "com.google.android.material.button.MaterialButton" }
+        assertEquals(setOf("btn_export_key", "btn_import_key"), buttons.map { bareId(it) }.toSet())
+        assertEquals(
+            setOf("@style/Widget.Material3.Button.TextButton", "@style/Widget.Material3.Button"),
+            buttons.map { it.getAttribute("style") }.toSet(),
+        )
+        for (button in buttons) {
+            assertEquals("${bareId(button)} must escape the 320dp M3 cap", "@null", button.getAttributeNS(android, "maxWidth"))
+        }
+
+        val rowFile = File(resDir, "layout/row_installed_app.xml")
+        val row = views(rowFile)
+        assertEquals("?attr/selectableItemBackground", row.first().getAttributeNS(android, "background"))
+        val badge = row.first { it.getAttributeNS(android, "id") == "@+id/txt_app_split_badge" }
+        assertEquals("@drawable/bg_split_badge", badge.getAttributeNS(android, "background"))
+        assertEquals("?attr/colorOnSecondaryContainer", badge.getAttributeNS(android, "textColor"))
+        val badgeFile = File(resDir, "drawable/bg_split_badge.xml")
+        assertTrue("bg_split_badge.xml missing", badgeFile.isFile)
+        val shape = views(badgeFile)
+        assertEquals("?attr/colorSecondaryContainer", shape.first { it.tagName == "solid" }.getAttributeNS(android, "color"))
+        assertEquals("8dp", shape.first { it.tagName == "corners" }.getAttributeNS(android, "radius"))
+
+        val picker = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/InstalledAppPicker.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/InstalledAppPicker.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue("picker tile resolves via theme attr",
+            picker.contains("MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurfaceContainer)"))
+        assertTrue("picker tile must not read the raw color resource", !picker.contains("R.color.surface_container"))
+        assertTrue("picker tile corner is 8dp", picker.contains("8 * context.resources.displayMetrics.density"))
+    }
 }

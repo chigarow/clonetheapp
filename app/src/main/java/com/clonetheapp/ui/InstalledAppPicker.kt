@@ -17,6 +17,7 @@ import android.widget.ListView
 import android.widget.TextView
 import com.clonetheapp.R
 import com.clonetheapp.adapters.AppEntry
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import kotlin.math.roundToInt
@@ -120,8 +121,8 @@ class InstalledAppPicker(
             view.findViewById<ImageView>(R.id.img_app_icon).apply {
                 if (background == null) {
                     background = GradientDrawable().apply {
-                        cornerRadius = 10 * context.resources.displayMetrics.density
-                        setColor(context.getColor(R.color.surface_container))
+                        cornerRadius = 8 * context.resources.displayMetrics.density
+                        setColor(MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurfaceContainer))
                     }
                 }
                 setImageDrawable(iconFor(entry.packageName))
