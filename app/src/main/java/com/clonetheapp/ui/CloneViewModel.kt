@@ -52,8 +52,8 @@ import kotlinx.coroutines.withContext
  */
 data class CloneSourceBinding(val file: File?, val installedPackage: String?)
 
-/** v1.6 D10: the two home screens; history overlays and closes back to the remembered one. */
-enum class HomeScreen { LANDING, PICKER }
+/** v1.6 D10/D14: the three home screens; history overlays and closes back to the remembered one. */
+enum class HomeScreen { LANDING, PICKER, SETTINGS }
 
 /** One-shot notices for a history-screen reinstall episode. */
 sealed interface HistoryNotice {

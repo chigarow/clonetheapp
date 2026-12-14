@@ -168,6 +168,7 @@ class MainActivity : AppCompatActivity() {
             when (homeBackAction(vm.shouldShowHistory(vm.state), vm.homeScreen)) {
                 HomeBackAction.HistoryBack -> vm.closeHistory()
                 HomeBackAction.PickerBack -> vm.homeScreen = HomeScreen.LANDING
+                HomeBackAction.SettingsBack -> vm.homeScreen = HomeScreen.LANDING
                 HomeBackAction.Default -> {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -264,7 +265,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(applicationContext, R.string.history_update_rejected, Toast.LENGTH_SHORT).show()
         }
         historyBack.isEnabled = historyShown
-        homeBack.isEnabled = screen == R.layout.screen_picker
+        homeBack.isEnabled = screen == R.layout.screen_picker || screen == R.layout.screen_settings
         if (screen != currentScreen) {
             // FIX 4: any screen change drops the form binding, so re-picking the same
             // source (or an installed set that changed in between) rebinds suggestions.
@@ -276,6 +277,7 @@ class MainActivity : AppCompatActivity() {
         when (screen) {
             R.layout.screen_home -> renderLanding()
             R.layout.screen_picker -> Unit
+            R.layout.screen_settings -> Unit
             R.layout.screen_form -> renderForm(state)
             R.layout.screen_history -> renderHistory(state)
             else -> renderResult(state)
@@ -318,6 +320,7 @@ class MainActivity : AppCompatActivity() {
         when (screen) {
             R.layout.screen_home -> wireLanding()
             R.layout.screen_picker -> wirePicker()
+            R.layout.screen_settings -> wireSettings()
             R.layout.screen_form -> {
                 findViewById<Button>(R.id.btn_confirm).setOnClickListener { confirmForm() }
                 findViewById<Button>(R.id.btn_cancel).setOnClickListener { vm.cancel() }
@@ -708,30 +711,7 @@ class MainActivity : AppCompatActivity() {
         is CloneArtifact.ApksArchive -> getString(R.string.apks_line, artifact.file.path, artifact.members.size)
     }
 
-    /** v1.6 Task 2 (D11): toolbar menu inflated in code; screen_home.xml carries no app:menu. */
-    private fun bindHomeMenu(toolbar: MaterialToolbar) {
-        toolbar.inflateMenu(R.menu.menu_home)
-        toolbar.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                R.id.action_history -> {
-                    openHistory()
-                    true
-                }
-                R.id.action_key_backup -> {
-                    KeyBackupDialog.show(this, vm)
-                    true
-                }
-                // Council B3: first-use output-folder affordance (revoked-tree prompt path).
-                R.id.action_output_folder -> {
-                    vm.chooseOutputFolder()
-                    true
-                }
-                else -> false
-            }
-        }
-    }
-
-    /** One history entry path for the menu, the landing button, and recent strip rows. */
+    /** One history entry path for the dock and recent strip rows. */
     private fun openHistory() {
         vm.showHistory = true
         vm.loadHistory()
@@ -759,10 +739,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun wireLanding() {
-        bindHomeMenu(findViewById<MaterialToolbar>(R.id.toolbar_home))
-        findViewById<Button>(R.id.btn_clone_app).setOnClickListener { vm.homeScreen = HomeScreen.PICKER }
+        findViewById<View>(R.id.dock_home).setOnClickListener { vm.homeScreen = HomeScreen.LANDING }
+        findViewById<View>(R.id.dock_clone).setOnClickListener { vm.homeScreen = HomeScreen.PICKER }
+        findViewById<View>(R.id.dock_history).setOnClickListener { openHistory() }
+        findViewById<View>(R.id.dock_settings).setOnClickListener { vm.homeScreen = HomeScreen.SETTINGS }
         findViewById<Button>(R.id.btn_clone_file).setOnClickListener { vm.pickApkFile() }
-        findViewById<Button>(R.id.btn_open_history).setOnClickListener { openHistory() }
+    }
+
+    /** D14: settings holds the entries promoted out of the deleted overflow menu. */
+    private fun wireSettings() {
+        findViewById<MaterialToolbar>(R.id.toolbar_settings).setNavigationOnClickListener {
+            vm.homeScreen = HomeScreen.LANDING
+        }
+        findViewById<View>(R.id.settings_output_folder).setOnClickListener { vm.chooseOutputFolder() }
+        findViewById<View>(R.id.settings_key_backup).setOnClickListener { KeyBackupDialog.show(this, vm) }
     }
 
     private fun wirePicker() {
@@ -978,10 +968,11 @@ internal fun requestRoute(code: Int): RequestRoute = when (code) {
     else -> RequestRoute.Unknown
 }
 
-/** v1.6: Idle home layout; PICKER is the dedicated screen_picker. */
+/** v1.6: Idle home layout; PICKER is screen_picker, SETTINGS is screen_settings. */
 internal fun homeScreenLayout(homeScreen: HomeScreen): Int = when (homeScreen) {
     HomeScreen.LANDING -> R.layout.screen_home
     HomeScreen.PICKER -> R.layout.screen_picker
+    HomeScreen.SETTINGS -> R.layout.screen_settings
 }
 
 /** v1.6: both home screens refresh their listings on resume. */
@@ -995,8 +986,8 @@ internal fun recentStripVisibility(rows: List<HistoryRowModel>): Int =
 /** Task 9: home source mode chosen by the chip group. */
 internal enum class HomeMode { Apps, Files }
 
-/** v1.6: back priority is history, then picker back to landing. */
-internal enum class HomeBackAction { HistoryBack, PickerBack, Default }
+/** v1.6: back priority is history, then picker or settings back to landing. */
+internal enum class HomeBackAction { HistoryBack, PickerBack, SettingsBack, Default }
 
 internal fun homeMode(chipId: Int): HomeMode =
     if (chipId == R.id.chip_mode_files) HomeMode.Files else HomeMode.Apps
@@ -1004,6 +995,7 @@ internal fun homeMode(chipId: Int): HomeMode =
 internal fun homeBackAction(historyShown: Boolean, homeScreen: HomeScreen): HomeBackAction = when {
     historyShown -> HomeBackAction.HistoryBack
     homeScreen == HomeScreen.PICKER -> HomeBackAction.PickerBack
+    homeScreen == HomeScreen.SETTINGS -> HomeBackAction.SettingsBack
     else -> HomeBackAction.Default
 }
 

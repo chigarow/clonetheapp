@@ -375,6 +375,14 @@ class MainActivityWiringTest {
             HomeBackAction.Default,
             homeBackAction(historyShown = false, homeScreen = HomeScreen.LANDING),
         )
+        assertEquals(
+            HomeBackAction.SettingsBack,
+            homeBackAction(historyShown = false, homeScreen = HomeScreen.SETTINGS),
+        )
+        assertEquals(
+            HomeBackAction.HistoryBack,
+            homeBackAction(historyShown = true, homeScreen = HomeScreen.SETTINGS),
+        )
     }
 
     private class MutableInstalled(var entries: List<AppEntry>) : InstalledAppsAdapter {
@@ -423,9 +431,10 @@ class MainActivityWiringTest {
     }
 
     @Test
-    fun `home screen maps landing to screen_home and picker to screen_picker`() {
+    fun `home screen maps landing picker and settings layouts`() {
         assertEquals(com.clonetheapp.R.layout.screen_home, homeScreenLayout(HomeScreen.LANDING))
         assertEquals(com.clonetheapp.R.layout.screen_picker, homeScreenLayout(HomeScreen.PICKER))
+        assertEquals(com.clonetheapp.R.layout.screen_settings, homeScreenLayout(HomeScreen.SETTINGS))
     }
 
     @Test
@@ -459,8 +468,11 @@ class MainActivityWiringTest {
             wirePicker.contains("R.id.card_apk") && wirePicker.contains("vm.pickApkFile()"))
         assertTrue("render dispatches the picker screen", source.contains("R.layout.screen_picker -> Unit"))
         assertTrue("wire dispatches the picker screen", source.contains("R.layout.screen_picker -> wirePicker()"))
-        assertTrue("back callback enablement keys to the picker screen",
-            source.contains("homeBack.isEnabled = screen == R.layout.screen_picker"))
+        assertTrue("back callback enablement covers picker and settings screens",
+            source.contains(
+                "homeBack.isEnabled = screen == R.layout.screen_picker || " +
+                    "screen == R.layout.screen_settings",
+            ))
         for (dead in listOf(
             "SearchView", "search_view_home", "search_bar_home",
             "searchVisible", "searchBarVisibility", "setAutoShowKeyboard", "CollapseSearch",
@@ -499,35 +511,37 @@ class MainActivityWiringTest {
     }
 
     @Test
-    fun `landing wiring inflates menu in code and routes buttons and recent rows`() {
+    fun `landing dock routes home clone history settings and keeps from apk file`() {
         val source = mainActivitySource()
         val wireLanding = sourceBlock(source, "private fun wireLanding()")
         assertTrue(
-            "landing toolbar inflates menu_home in code",
-            wireLanding.contains("findViewById<MaterialToolbar>(R.id.toolbar_home)") &&
-                wireLanding.contains("bindHomeMenu("),
-        )
-        val menu = sourceBlock(source, "private fun bindHomeMenu(")
-        assertTrue("bindHomeMenu inflates menu_home", menu.contains("inflateMenu(R.menu.menu_home)"))
-        assertTrue(
-            "history menu item uses openHistory",
-            menu.contains("R.id.action_history") && menu.contains("openHistory()"),
+            "dock CLONE opens the picker",
+            wireLanding.contains("R.id.dock_clone") && wireLanding.contains("vm.homeScreen = HomeScreen.PICKER"),
         )
         assertTrue(
-            "btn_clone_app goes to the picker",
-            wireLanding.contains("R.id.btn_clone_app") && wireLanding.contains("vm.homeScreen = HomeScreen.PICKER"),
+            "dock HISTORY opens history",
+            wireLanding.contains("R.id.dock_history") && wireLanding.contains("openHistory()"),
+        )
+        assertTrue(
+            "dock SETTINGS opens settings",
+            wireLanding.contains("R.id.dock_settings") && wireLanding.contains("vm.homeScreen = HomeScreen.SETTINGS"),
+        )
+        assertTrue(
+            "dock HOME stays on landing",
+            wireLanding.contains("R.id.dock_home") && wireLanding.contains("vm.homeScreen = HomeScreen.LANDING"),
         )
         assertTrue(
             "btn_clone_file starts the SAF pick",
             wireLanding.contains("R.id.btn_clone_file") && wireLanding.contains("vm.pickApkFile()"),
         )
-        assertTrue(
-            "btn_open_history opens history",
-            wireLanding.contains("R.id.btn_open_history") && wireLanding.contains("openHistory()"),
-        )
+        assertFalse("wireLanding must not bind the deleted overflow menu", wireLanding.contains("toolbar_home"))
+        assertFalse("bindHomeMenu must be deleted", source.contains("bindHomeMenu"))
+        assertFalse("menu_home must not be inflated", source.contains("menu_home"))
+        assertFalse("btn_clone_app must be deleted", source.contains("R.id.btn_clone_app"))
+        assertFalse("btn_open_history must be deleted", source.contains("R.id.btn_open_history"))
         val openHistory = sourceBlock(source, "private fun openHistory()")
         assertTrue(
-            "openHistory is the menu history path",
+            "openHistory is the single history path",
             openHistory.contains("vm.showHistory = true") && openHistory.contains("vm.loadHistory()"),
         )
         val landing = sourceBlock(source, "private fun renderLanding()")
@@ -537,6 +551,30 @@ class MainActivityWiringTest {
         assertTrue("render dispatches the landing screen", source.contains("R.layout.screen_home -> renderLanding()"))
         assertTrue("wire dispatches the landing screen", source.contains("R.layout.screen_home -> wireLanding()"))
         assertTrue("screenFor maps Idle through homeScreenLayout", source.contains("homeScreenLayout(vm.homeScreen)"))
+    }
+
+    @Test
+    fun `settings wiring routes output folder key backup and back to landing`() {
+        val source = mainActivitySource()
+        val wireSettings = sourceBlock(source, "private fun wireSettings()")
+        assertTrue(
+            "settings toolbar back returns to landing",
+            wireSettings.contains("R.id.toolbar_settings") && wireSettings.contains("HomeScreen.LANDING"),
+        )
+        assertTrue(
+            "output folder entry uses the SAF tree route",
+            wireSettings.contains("R.id.settings_output_folder") && wireSettings.contains("vm.chooseOutputFolder()"),
+        )
+        assertTrue(
+            "key backup entry opens the dialog",
+            wireSettings.contains("R.id.settings_key_backup") && wireSettings.contains("KeyBackupDialog.show(this, vm)"),
+        )
+        assertTrue("render dispatches the settings screen", source.contains("R.layout.screen_settings -> Unit"))
+        assertTrue("wire dispatches the settings screen", source.contains("R.layout.screen_settings -> wireSettings()"))
+        assertTrue(
+            "hardware back from settings returns to landing",
+            source.contains("HomeBackAction.SettingsBack -> vm.homeScreen = HomeScreen.LANDING"),
+        )
     }
 
     @Test

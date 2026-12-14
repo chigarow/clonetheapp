@@ -2281,6 +2281,15 @@ class CloneViewModelTest {
         assertFalse(vm.showHistory)
     }
 
+    @Test fun `history remembers and restores the settings home screen`() {
+        val vm = vm()
+        vm.homeScreen = HomeScreen.SETTINGS
+        vm.showHistory = true
+        vm.closeHistory()
+        assertEquals(HomeScreen.SETTINGS, vm.homeScreen)
+        assertFalse(vm.showHistory)
+    }
+
     @Test fun `history restores the screen it was opened from, not a later change`() {
         val vm = vm()
         vm.showHistory = true

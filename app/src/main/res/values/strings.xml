@@ -6,8 +6,6 @@
     <string name="picker_empty_apps">No apps to clone.</string>
     <string name="app_subtitle_versioned">%1$s • v%2$s</string>
     <string name="app_split_badge">split</string>
-    <string name="key_backup">Key backup</string>
-    <string name="output_folder">Output folder</string>
     <string name="key_backup_title">Key backup</string>
     <string name="key_backup_hint">Export the clone signing key with a passphrase, or import a previously exported key file.</string>
     <string name="export_key">Export key</string>
@@ -140,6 +138,12 @@
     <string name="source_card_apks">APKS file</string>
     <string name="home_hero_title">Clone any app on this device</string>
     <string name="home_hero_support">Run a second copy of an app with its own package name and signing key.</string>
-    <string name="home_clone_app">Clone an app</string>
     <string name="home_clone_file">From APK file</string>
+    <string name="dock_home">Home</string>
+    <string name="dock_clone">Clone</string>
+    <string name="dock_history">History</string>
+    <string name="dock_settings">Settings</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_output_folder">Output folder</string>
+    <string name="settings_key_backup">Key backup</string>
 </resources>

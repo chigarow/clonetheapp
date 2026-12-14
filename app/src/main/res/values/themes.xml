@@ -60,4 +60,9 @@
     <style name="AppTextButton" parent="Widget.Material3.Button.TextButton">
         <item name="android:textColor">@color/on_surface</item>
     </style>
+
+    <style name="AppDockPill">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">50%</item>
+    </style>
 </resources>
