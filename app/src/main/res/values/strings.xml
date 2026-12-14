@@ -1,7 +1,9 @@
 <resources>
     <string name="app_name">clonetheapp</string>
-    <string name="search_hint">Search apps</string>
+    <string name="picker_title">Clone an app</string>
+    <string name="search_apps_hint">Search apps</string>
     <string name="picker_empty">No installed apps match.</string>
+    <string name="picker_empty_apps">No apps to clone.</string>
     <string name="app_subtitle_versioned">%1$s • v%2$s</string>
     <string name="app_split_badge">split</string>
     <string name="key_backup">Key backup</string>

@@ -269,7 +269,7 @@ class UiResourceContractTest {
 
     @Test fun `pinned layout IDs remain present`() {
         val inventory = mapOf(
-            "screen_sources" to setOf("toolbar_sources", "search_bar_home", "search_view_home", "chip_group_source", "chip_mode_apps", "chip_mode_files", "group_file_cards", "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty"),
+            "screen_picker" to setOf("toolbar_picker", "til_search", "txt_search_picker", "chip_group_source", "chip_mode_apps", "chip_mode_files", "group_file_cards", "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty"),
             "screen_home" to setOf("toolbar_home", "card_home_hero", "img_home_brand", "txt_home_hero_title", "txt_home_hero_support", "btn_clone_app", "btn_clone_file", "btn_open_history", "strip_recent"),
             "row_recent" to setOf("img_recent_icon", "txt_recent_label", "txt_recent_status"),
             "screen_history" to setOf("btn_history_back", "txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
@@ -476,25 +476,41 @@ class UiResourceContractTest {
         }
     }
 
-    @Test fun `home screen searchbar chips cards and inline list contract`() {
+    @Test fun `picker screen chips search list and files cards contract`() {
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder()
         val android = "http://schemas.android.com/apk/res/android"
         val app = "http://schemas.android.com/apk/res-auto"
-        val file = File(resDir, "layout/screen_sources.xml")
-        val elements = parser.parse(file).getElementsByTagName("*")
-        val views = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        val file = File(resDir, "layout/screen_picker.xml")
+        assertTrue("screen_picker.xml missing", file.isFile)
+        val doc = parser.parse(file)
+        val root = doc.documentElement
+        val elements = root.getElementsByTagName("*")
+        val views = listOf(root) + (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
         fun bareId(view: org.w3c.dom.Element) = view.getAttributeNS(android, "id").removePrefix("@+id/")
         fun byId(id: String) = views.first { bareId(it) == id }
-        // Exact ID set for the rewritten home screen.
+        // Exact ID set for the picker screen.
         assertEquals(setOf(
-            "toolbar_sources", "search_bar_home", "search_view_home", "chip_group_source",
+            "toolbar_picker", "til_search", "txt_search_picker", "chip_group_source",
             "chip_mode_apps", "chip_mode_files", "group_file_cards",
             "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty",
         ), views.mapNotNull { it.getAttributeNS(android, "id").takeIf { id -> id.startsWith("@+id/") }?.removePrefix("@+id/") }.toSet())
-        assertEquals("com.google.android.material.appbar.MaterialToolbar", byId("toolbar_sources").tagName)
-        assertEquals("com.google.android.material.search.SearchBar", byId("search_bar_home").tagName)
-        assertEquals("com.google.android.material.search.SearchView", byId("search_view_home").tagName)
+        val toolbar = byId("toolbar_picker")
+        assertEquals("com.google.android.material.appbar.MaterialToolbar", toolbar.tagName)
+        // D2: app-namespace title; android:title stays absent.
+        assertEquals("@string/picker_title", toolbar.getAttributeNS(app, "title"))
+        assertEquals("android:title must stay absent", "", toolbar.getAttributeNS(android, "title"))
+        assertTrue("picker toolbar carries a back navigation icon",
+            toolbar.getAttributeNS(app, "navigationIcon").isNotEmpty())
+        assertEquals("toolbar_picker 48dp target", "48dp", toolbar.getAttributeNS(android, "minHeight"))
+        // Plain text field search replaces the MDC SearchBar/SearchView pair.
+        val til = byId("til_search")
+        assertEquals("com.google.android.material.textfield.TextInputLayout", til.tagName)
+        assertEquals("clear_text", til.getAttributeNS(app, "endIconMode"))
+        assertEquals("@string/search_apps_hint", til.getAttributeNS(android, "hint"))
+        val search = byId("txt_search_picker")
+        assertEquals("com.google.android.material.textfield.TextInputEditText", search.tagName)
+        assertTrue("txt_search_picker must sit inside til_search", search.parentNode == til)
         assertEquals("com.google.android.material.chip.ChipGroup", byId("chip_group_source").tagName)
         assertEquals("true", byId("chip_group_source").getAttributeNS(app, "singleSelection"))
         assertEquals("true", byId("chip_group_source").getAttributeNS(app, "selectionRequired"))
@@ -502,24 +518,40 @@ class UiResourceContractTest {
             assertEquals(chip, "com.google.android.material.chip.Chip", byId(chip).tagName)
             assertEquals("$chip 48dp target", "48dp", byId(chip).getAttributeNS(android, "minHeight"))
         }
-        for (id in listOf("toolbar_sources", "card_apk", "card_xapk", "card_apkm", "card_apks")) {
+        for (id in listOf("card_apk", "card_xapk", "card_apkm", "card_apks")) {
             assertEquals("$id 48dp target", "48dp", byId(id).getAttributeNS(android, "minHeight"))
         }
         for (card in listOf("card_apk", "card_xapk", "card_apkm", "card_apks")) {
             assertEquals(card, "com.google.android.material.card.MaterialCardView", byId(card).tagName)
         }
-        // The app list scrolls inside the SearchView content.
-        var ancestor = byId("list_apps").parentNode
-        var insideSearchView = false
+        // NO ScrollView wrapper: the weighted ListView is the scroller.
+        assertTrue("screen_picker must contain no ScrollView", views.none { it.tagName.contains("ScrollView") })
+        val list = byId("list_apps")
+        assertEquals("ListView", list.tagName)
+        assertEquals("0dp", list.getAttributeNS(android, "layout_height"))
+        assertEquals("1", list.getAttributeNS(android, "layout_weight"))
+        var ancestor = list.parentNode
         while (ancestor is org.w3c.dom.Element) {
-            if (ancestor.getAttributeNS(android, "id") == "@+id/search_view_home") insideSearchView = true
+            assertTrue("list_apps must not live inside a scroll container", !ancestor.tagName.contains("ScrollView"))
             ancestor = ancestor.parentNode
         }
-        assertTrue("list_apps must live inside search_view_home", insideSearchView)
-        // No-match empty state is present and starts gone.
+        // Empty state is present and starts gone.
         assertEquals("gone", byId("txt_picker_empty").getAttributeNS(android, "visibility"))
-        assertEquals("@string/picker_empty", byId("txt_picker_empty").getAttributeNS(android, "text"))
-        assertTrue("screen_sources must not use literal hex", !Regex("android:(textColor|background|tint)=\"#").containsMatchIn(file.readText()))
+        assertEquals("@string/picker_empty_apps", byId("txt_picker_empty").getAttributeNS(android, "text"))
+        assertTrue("screen_picker must not use literal hex", !Regex("android:(textColor|background|tint)=\"#").containsMatchIn(file.readText()))
+        // Zero SearchView tags anywhere in res/**.
+        val resSearchView = resDir.walkTopDown().filter { it.isFile }
+            .filter { it.readText().contains("SearchView") }
+            .map { it.relativeTo(resDir).path }.toList()
+        assertTrue("res must not reference SearchView: $resSearchView", resSearchView.isEmpty())
+        val strings = values("strings.xml")
+        for ((name, text) in listOf(
+            "picker_title" to "Clone an app",
+            "search_apps_hint" to "Search apps",
+            "picker_empty_apps" to "No apps to clone.",
+        )) {
+            assertTrue("strings.xml pin $name", strings.contains("<string name=\"$name\">$text</string>"))
+        }
         // Rows wrap content with a 48dp floor.
         val row = parser.parse(File(resDir, "layout/row_installed_app.xml")).getElementsByTagName("*")
         val rowRoot = (0 until row.length).map { row.item(it) as org.w3c.dom.Element }.first()
@@ -596,7 +628,7 @@ class UiResourceContractTest {
         val adapterText = adapter!!.readText()
         assertTrue("adapter pill text color must come from statusPillTextAttr", adapterText.contains("statusPillTextAttr"))
         assertTrue("adapter pill tint must come from statusPillAttr", adapterText.contains("statusPillAttr"))
-        assertTrue("screen_sources colors must go through ?attr only", !File(resDir, "layout/screen_sources.xml").readText().contains("@color/"))
+        assertTrue("screen_picker colors must go through ?attr only", !File(resDir, "layout/screen_picker.xml").readText().contains("@color/"))
     }
 
     @Test fun `result banner holds only title and icon and spinner tokens are pinned`() {
@@ -769,10 +801,19 @@ class UiResourceContractTest {
         assertEquals("TextView", rowById("txt_recent_status").tagName)
     }
 
+    @Test fun `SearchView is banned from src main sources and resources`() {
+        val mainDir = sequenceOf(File("src/main"), File("app/src/main")).first { it.isDirectory }
+        val offenders = mainDir.walkTopDown().filter { it.isFile }
+            .filter { it.readText().contains("SearchView") }
+            .map { it.relativeTo(mainDir).path }.toList()
+        assertTrue("SearchView must not be referenced anywhere in src/main: $offenders", offenders.isEmpty())
+    }
+
     @Test fun `pinned screen layouts exist`() {
-        for (name in listOf("screen_home", "row_recent", "screen_sources", "screen_form", "screen_result", "dialog_key_backup")) {
+        for (name in listOf("screen_home", "row_recent", "screen_picker", "screen_form", "screen_result", "dialog_key_backup")) {
             assertTrue("layout $name.xml missing", File(resDir, "layout/$name.xml").isFile)
         }
+        assertTrue("screen_sources.xml must stay deleted", !File(resDir, "layout/screen_sources.xml").isFile)
     }
 
     @Test fun `key backup dialog uses material fields buttons and split badge tokens`() {

@@ -358,53 +358,23 @@ class MainActivityWiringTest {
     }
 
     @Test
-    fun `search is visible only in apps mode`() {
-        assertTrue(searchVisible(HomeMode.Apps))
-        assertFalse(searchVisible(HomeMode.Files))
-    }
-
-    @Test
-    fun `back press priority is search then history then picker back`() {
+    fun `back press priority is history then picker back`() {
         assertEquals(
-            HomeBackAction.CollapseSearch,
-            homeBackAction(searchShowing = true, historyShown = true, homeScreen = HomeScreen.PICKER),
-        )
-        assertEquals(
-            HomeBackAction.CollapseSearch,
-            homeBackAction(searchShowing = true, historyShown = false, homeScreen = HomeScreen.PICKER),
+            HomeBackAction.HistoryBack,
+            homeBackAction(historyShown = true, homeScreen = HomeScreen.PICKER),
         )
         assertEquals(
             HomeBackAction.HistoryBack,
-            homeBackAction(searchShowing = false, historyShown = true, homeScreen = HomeScreen.PICKER),
+            homeBackAction(historyShown = true, homeScreen = HomeScreen.LANDING),
         )
         assertEquals(
             HomeBackAction.PickerBack,
-            homeBackAction(searchShowing = false, historyShown = false, homeScreen = HomeScreen.PICKER),
+            homeBackAction(historyShown = false, homeScreen = HomeScreen.PICKER),
         )
         assertEquals(
             HomeBackAction.Default,
-            homeBackAction(searchShowing = false, historyShown = false, homeScreen = HomeScreen.LANDING),
+            homeBackAction(historyShown = false, homeScreen = HomeScreen.LANDING),
         )
-    }
-
-    @Test
-    fun `search bar hides while the search view is shown and returns when hidden`() {
-        assertEquals(View.GONE, searchBarVisibility(searchShown = true))
-        assertEquals(View.VISIBLE, searchBarVisibility(searchShown = false))
-    }
-
-    @Test
-    fun `idle search expand shows without focus steal or IME`() {
-        val source = sequenceOf(
-            File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
-            File("app/src/main/java/com/clonetheapp/ui/MainActivity.kt"),
-        ).first { it.isFile }.readText()
-        assertTrue("idle expand must show the SearchView", source.contains("homeSearchView?.show()"))
-        assertTrue("idle expand must clear focus after show (D1)", source.contains("clearFocus()"))
-        assertTrue("idle expand must post the clearFocus", source.contains(".post {"))
-        assertFalse("code must never request focus for the idle expand", source.contains("requestFocusAndShowKeyboard"))
-        assertFalse("code must never requestFocus on the home search", source.contains("homeSearchView?.requestFocus"))
-        assertTrue("programmatic show must never auto-raise the IME (D1)", source.contains("setAutoShowKeyboard(false)"))
     }
 
     private class MutableInstalled(var entries: List<AppEntry>) : InstalledAppsAdapter {
@@ -453,15 +423,15 @@ class MainActivityWiringTest {
     }
 
     @Test
-    fun `home screen maps landing to screen_home and picker to sources`() {
+    fun `home screen maps landing to screen_home and picker to screen_picker`() {
         assertEquals(com.clonetheapp.R.layout.screen_home, homeScreenLayout(HomeScreen.LANDING))
-        assertEquals(com.clonetheapp.R.layout.screen_sources, homeScreenLayout(HomeScreen.PICKER))
+        assertEquals(com.clonetheapp.R.layout.screen_picker, homeScreenLayout(HomeScreen.PICKER))
     }
 
     @Test
-    fun `on resume refresh gate covers landing and sources until picker lands`() {
+    fun `on resume refresh gate covers landing and picker`() {
         assertTrue(homeRefreshActive(com.clonetheapp.R.layout.screen_home))
-        assertTrue(homeRefreshActive(com.clonetheapp.R.layout.screen_sources))
+        assertTrue(homeRefreshActive(com.clonetheapp.R.layout.screen_picker))
         assertFalse(homeRefreshActive(com.clonetheapp.R.layout.screen_form))
         assertFalse(homeRefreshActive(com.clonetheapp.R.layout.screen_history))
         val source = mainActivitySource()
@@ -469,6 +439,34 @@ class MainActivityWiringTest {
         assertTrue("onResume must gate on homeRefreshActive", onResume.contains("homeRefreshActive(currentScreen)"))
         val refresh = sourceBlock(source, "private fun refreshHomeApps()")
         assertTrue("refreshHomeApps bail must use the widened gate", refresh.contains("homeRefreshActive(currentScreen)"))
+    }
+
+    @Test
+    fun `picker wiring preserves mode query and adapter and removes search view`() {
+        val source = mainActivitySource()
+        val wirePicker = sourceBlock(source, "private fun wirePicker()")
+        assertTrue("picker toolbar has a back navigation icon click returning to landing",
+            wirePicker.contains("R.id.toolbar_picker") && wirePicker.contains("HomeScreen.LANDING"))
+        assertTrue("picker re-entry applies the remembered mode", wirePicker.contains("applyHomeMode(selectedHomeMode)"))
+        assertFalse("picker re-entry must not hard-reset the mode to apps",
+            wirePicker.contains("applyHomeMode(HomeMode.Apps)"))
+        assertTrue("picker seeds the search field from the home model query",
+            wirePicker.contains("txt_search_picker") && wirePicker.contains("homeModel?.query"))
+        assertTrue("picker TextWatcher feeds the existing home model query", wirePicker.contains("model.query ="))
+        assertTrue("picker reuses the held adapter (icon cache survives swaps)",
+            wirePicker.contains("homeAdapter ?:"))
+        assertTrue("picker wires the file cards to the SAF pick",
+            wirePicker.contains("R.id.card_apk") && wirePicker.contains("vm.pickApkFile()"))
+        assertTrue("render dispatches the picker screen", source.contains("R.layout.screen_picker -> Unit"))
+        assertTrue("wire dispatches the picker screen", source.contains("R.layout.screen_picker -> wirePicker()"))
+        assertTrue("back callback enablement keys to the picker screen",
+            source.contains("homeBack.isEnabled = screen == R.layout.screen_picker"))
+        for (dead in listOf(
+            "SearchView", "search_view_home", "search_bar_home",
+            "searchVisible", "searchBarVisibility", "setAutoShowKeyboard", "CollapseSearch",
+        )) {
+            assertFalse("MainActivity must not reference $dead", source.contains(dead))
+        }
     }
 
     @Test

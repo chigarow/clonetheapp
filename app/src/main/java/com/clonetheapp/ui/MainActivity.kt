@@ -71,8 +71,6 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.search.SearchBar
-import com.google.android.material.search.SearchView
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
@@ -147,7 +145,6 @@ class MainActivity : AppCompatActivity() {
     private var boundSummary: SourceSummary? = null
     private var historyActionMode: ActionMode? = null
     private var lastHistoryRows: List<HistoryRowModel>? = null
-    private var homeSearchView: SearchView? = null
     private var homeModel: AppPickerModel? = null
     private var homeAdapter: HomeAppsAdapter? = null
     private var homeLoaded = false
@@ -165,11 +162,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** D1: registered after [historyBack], so it wins while the home search can collapse. */
-    private val searchBack = object : OnBackPressedCallback(false) {
+    /** v1.6: registered after [historyBack], so it handles picker back to landing. */
+    private val homeBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            when (homeBackAction(homeSearchView?.isShowing == true, vm.shouldShowHistory(vm.state), vm.homeScreen)) {
-                HomeBackAction.CollapseSearch -> homeSearchView?.hide()
+            when (homeBackAction(vm.shouldShowHistory(vm.state), vm.homeScreen)) {
                 HomeBackAction.HistoryBack -> vm.closeHistory()
                 HomeBackAction.PickerBack -> vm.homeScreen = HomeScreen.LANDING
                 HomeBackAction.Default -> {
@@ -202,7 +198,7 @@ class MainActivity : AppCompatActivity() {
         // while its pending state stays inside the retained VM.
         if (retained != null) retained.rebind(realSaf, output, keys, realRun)
         onBackPressedDispatcher.addCallback(this, historyBack)
-        onBackPressedDispatcher.addCallback(this, searchBack)
+        onBackPressedDispatcher.addCallback(this, homeBack)
         bindSinks()
         render()
     }
@@ -268,7 +264,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(applicationContext, R.string.history_update_rejected, Toast.LENGTH_SHORT).show()
         }
         historyBack.isEnabled = historyShown
-        searchBack.isEnabled = screen == R.layout.screen_sources
+        homeBack.isEnabled = screen == R.layout.screen_picker
         if (screen != currentScreen) {
             // FIX 4: any screen change drops the form binding, so re-picking the same
             // source (or an installed set that changed in between) rebinds suggestions.
@@ -279,7 +275,7 @@ class MainActivity : AppCompatActivity() {
         }
         when (screen) {
             R.layout.screen_home -> renderLanding()
-            R.layout.screen_sources -> Unit
+            R.layout.screen_picker -> Unit
             R.layout.screen_form -> renderForm(state)
             R.layout.screen_history -> renderHistory(state)
             else -> renderResult(state)
@@ -319,10 +315,9 @@ class MainActivity : AppCompatActivity() {
                 override fun onViewDetachedFromWindow(view: View) = Unit
             })
         }
-        if (screen != R.layout.screen_sources) homeSearchView = null
         when (screen) {
             R.layout.screen_home -> wireLanding()
-            R.layout.screen_sources -> wireHome()
+            R.layout.screen_picker -> wirePicker()
             R.layout.screen_form -> {
                 findViewById<Button>(R.id.btn_confirm).setOnClickListener { confirmForm() }
                 findViewById<Button>(R.id.btn_cancel).setOnClickListener { vm.cancel() }
@@ -770,19 +765,15 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_open_history).setOnClickListener { openHistory() }
     }
 
-    private fun wireHome() {
-        bindHomeMenu(findViewById<MaterialToolbar>(R.id.toolbar_sources))
-        val searchBar = findViewById<SearchBar>(R.id.search_bar_home)
-        val searchView = findViewById<SearchView>(R.id.search_view_home)
-        homeSearchView = searchView
-        searchView.setupWithSearchBar(searchBar)
-        searchView.setAutoShowKeyboard(false)
-        searchView.addTransitionListener { _, _, newState ->
-            searchBar.visibility = searchBarVisibility(
-                newState == SearchView.TransitionState.SHOWING || newState == SearchView.TransitionState.SHOWN,
-            )
+    private fun wirePicker() {
+        findViewById<MaterialToolbar>(R.id.toolbar_picker).setNavigationOnClickListener {
+            vm.homeScreen = HomeScreen.LANDING
         }
-        searchView.editText.addTextChangedListener(object : TextWatcher {
+        val search = findViewById<TextInputEditText>(R.id.txt_search_picker)
+        // Seed BEFORE attaching listeners so re-entry shows the home model query.
+        search.setText(homeModel?.query.orEmpty())
+        search.setSelection(search.text?.length ?: 0)
+        search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(text: Editable?) {
@@ -791,7 +782,9 @@ class MainActivity : AppCompatActivity() {
                 bindHomeList(model)
             }
         })
-        findViewById<ChipGroup>(R.id.chip_group_source).setOnCheckedStateChangeListener { _, checkedIds ->
+        val chips = findViewById<ChipGroup>(R.id.chip_group_source)
+        chips.check(if (selectedHomeMode == HomeMode.Files) R.id.chip_mode_files else R.id.chip_mode_apps)
+        chips.setOnCheckedStateChangeListener { _, checkedIds ->
             applyHomeMode(homeMode(checkedIds.firstOrNull() ?: R.id.chip_mode_apps))
         }
         // File cards launch the same SAF pick as the old pick-file button (all container kinds).
@@ -799,26 +792,20 @@ class MainActivity : AppCompatActivity() {
             findViewById<View>(id).setOnClickListener { vm.pickApkFile() }
         }
         val list = findViewById<ListView>(R.id.list_apps)
-        val adapter = HomeAppsAdapter(this).also { list.adapter = it }
-        homeAdapter = adapter
+        // Reuse the held adapter so its lazy icon cache survives screen swaps.
+        val adapter = homeAdapter ?: HomeAppsAdapter(this).also { homeAdapter = it }
+        list.adapter = adapter
         list.setOnItemClickListener { _, _, position, _ ->
             val entry = homeModel?.select(position) ?: return@setOnItemClickListener
             vm.chooseInstalled(entry)
         }
-        applyHomeMode(HomeMode.Apps)
+        applyHomeMode(selectedHomeMode)
         refreshHomeApps()
-        // D1: show the SearchView expanded on Idle WITHOUT focus or IME steal; the IME
-        // stays hidden until the user taps the SearchBar / edit text.
-        searchView.post {
-            homeSearchView?.show()
-            homeSearchView?.editText?.clearFocus()
-            homeSearchView?.clearFocus()
-        }
     }
 
     private fun applyHomeMode(mode: HomeMode) {
         selectedHomeMode = mode
-        val apps = searchVisible(mode)
+        val apps = mode == HomeMode.Apps
         findViewById<View>(R.id.group_file_cards)?.visibility = if (apps) View.GONE else View.VISIBLE
         findViewById<View>(R.id.list_apps)?.visibility = if (apps) View.VISIBLE else View.GONE
         if (!apps) findViewById<View>(R.id.txt_picker_empty)?.visibility = View.GONE
@@ -828,11 +815,14 @@ class MainActivity : AppCompatActivity() {
     private fun bindHomeList(model: AppPickerModel?) {
         val visible = model?.visible().orEmpty()
         homeAdapter?.submit(visible)
-        val apps = searchVisible(selectedHomeMode)
+        val apps = selectedHomeMode == HomeMode.Apps
         val list = findViewById<ListView>(R.id.list_apps) ?: return
         list.visibility = if (apps && visible.isNotEmpty()) View.VISIBLE else View.GONE
-        findViewById<TextView>(R.id.txt_picker_empty)?.visibility =
-            if (apps && homeLoaded && visible.isEmpty()) View.VISIBLE else View.GONE
+        val empty = findViewById<TextView>(R.id.txt_picker_empty) ?: return
+        empty.text = getString(
+            if (!model?.query.isNullOrBlank()) R.string.picker_empty else R.string.picker_empty_apps,
+        )
+        empty.visibility = if (apps && homeLoaded && visible.isEmpty()) View.VISIBLE else View.GONE
     }
 
     /** Off-main re-query via the VM io seam; rebuilds the model preserving query + selection. */
@@ -988,15 +978,15 @@ internal fun requestRoute(code: Int): RequestRoute = when (code) {
     else -> RequestRoute.Unknown
 }
 
-/** v1.6 Task 2: Idle home layout; PICKER stays on the sources screen until Task 3. */
+/** v1.6: Idle home layout; PICKER is the dedicated screen_picker. */
 internal fun homeScreenLayout(homeScreen: HomeScreen): Int = when (homeScreen) {
     HomeScreen.LANDING -> R.layout.screen_home
-    HomeScreen.PICKER -> R.layout.screen_sources
+    HomeScreen.PICKER -> R.layout.screen_picker
 }
 
-/** v1.6 Task 2: both home screens refresh on resume until the picker replaces sources. */
+/** v1.6: both home screens refresh their listings on resume. */
 internal fun homeRefreshActive(screen: Int): Boolean =
-    screen == R.layout.screen_home || screen == R.layout.screen_sources
+    screen == R.layout.screen_home || screen == R.layout.screen_picker
 
 /** v1.6 Task 2 (D4): recent strip is hidden when the loaded history list is empty. */
 internal fun recentStripVisibility(rows: List<HistoryRowModel>): Int =
@@ -1005,20 +995,13 @@ internal fun recentStripVisibility(rows: List<HistoryRowModel>): Int =
 /** Task 9: home source mode chosen by the chip group. */
 internal enum class HomeMode { Apps, Files }
 
-/** Task 9 / v1.6: D1 back priority on Home, then picker back to landing. */
-internal enum class HomeBackAction { CollapseSearch, HistoryBack, PickerBack, Default }
+/** v1.6: back priority is history, then picker back to landing. */
+internal enum class HomeBackAction { HistoryBack, PickerBack, Default }
 
 internal fun homeMode(chipId: Int): HomeMode =
     if (chipId == R.id.chip_mode_files) HomeMode.Files else HomeMode.Apps
 
-internal fun searchVisible(mode: HomeMode): Boolean = mode == HomeMode.Apps
-
-/** Gate ruling: one search affordance at a time; the pill hides while shown or showing. */
-internal fun searchBarVisibility(searchShown: Boolean): Int =
-    if (searchShown) View.GONE else View.VISIBLE
-
-internal fun homeBackAction(searchShowing: Boolean, historyShown: Boolean, homeScreen: HomeScreen): HomeBackAction = when {
-    searchShowing -> HomeBackAction.CollapseSearch
+internal fun homeBackAction(historyShown: Boolean, homeScreen: HomeScreen): HomeBackAction = when {
     historyShown -> HomeBackAction.HistoryBack
     homeScreen == HomeScreen.PICKER -> HomeBackAction.PickerBack
     else -> HomeBackAction.Default
