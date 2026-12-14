@@ -75,48 +75,120 @@ class UiResourceContractTest {
         assertTrue(theme.contains("""<style name="AppTheme.Base" parent="Theme.Material3.Dark.NoActionBar">"""))
         val roles = mapOf(
             "colorPrimary" to ("accent" to "#2DD4BE"),
-            "colorOnPrimary" to ("on_primary" to "#06201C"),
+            "colorOnPrimary" to ("on_primary" to "#00382F"),
             "colorPrimaryContainer" to ("primary_container" to "#17453E"),
-            "colorOnPrimaryContainer" to ("on_primary_container" to "#9CF2E4"),
+            "colorOnPrimaryContainer" to ("on_primary_container" to "#A9F0E1"),
             "colorSecondary" to ("secondary" to "#A855F7"),
+            // Spec #2A1145 measures 4.20:1 on secondary (<4.5 body gate); kept the
+            // previous tone-20 hex #1B0630 (4.76:1) as the same-tone adjustment.
             "colorOnSecondary" to ("on_secondary" to "#1B0630"),
-            "colorSecondaryContainer" to ("secondary_container" to "#4C2A73"),
-            "colorOnSecondaryContainer" to ("on_secondary_container" to "#E8D3FF"),
+            "colorSecondaryContainer" to ("secondary_container" to "#4A1D77"),
+            "colorOnSecondaryContainer" to ("on_secondary_container" to "#E9D5FF"),
+            "colorTertiary" to ("tertiary" to "#7DD3FC"),
+            "colorOnTertiary" to ("on_tertiary" to "#0C2D40"),
+            "colorTertiaryContainer" to ("tertiary_container" to "#164E63"),
+            "colorOnTertiaryContainer" to ("on_tertiary_container" to "#BAE6FD"),
             "colorSurface" to ("background" to "#0B0F14"),
             "colorOnSurface" to ("on_surface" to "#E6EAF0"),
-            "colorSurfaceDim" to ("surface_dim" to "#07090C"),
-            "colorSurfaceBright" to ("surface_bright" to "#343E4B"),
-            "colorSurfaceContainerLowest" to ("surface_container_lowest" to "#0A0E13"),
-            "colorSurfaceContainerLow" to ("surface_container_low" to "#161D25"),
-            "colorSurfaceContainer" to ("surface_container" to "#1C2430"),
-            "colorSurfaceContainerHigh" to ("surface_container_high" to "#232C39"),
-            "colorSurfaceContainerHighest" to ("surface_container_highest" to "#2A3441"),
+            "colorSurfaceDim" to ("surface_dim" to "#0B0F14"),
+            "colorSurfaceBright" to ("surface_bright" to "#2A3441"),
+            "colorSurfaceContainerLowest" to ("surface_container_lowest" to "#07090C"),
+            "colorSurfaceContainerLow" to ("surface_container_low" to "#121820"),
+            "colorSurfaceContainer" to ("surface_container" to "#161C25"),
+            "colorSurfaceContainerHigh" to ("surface_container_high" to "#1D2530"),
+            "colorSurfaceContainerHighest" to ("surface_container_highest" to "#252E3A"),
             "colorSurfaceVariant" to ("surface_variant" to "#3A4450"),
             "colorSurfaceInverse" to ("surface_inverse" to "#E6EAF0"),
             "colorOnSurfaceInverse" to ("on_surface_inverse" to "#0B0F14"),
+            "colorPrimaryInverse" to ("primary_inverse" to "#2DD4BE"),
             "colorOnBackground" to ("on_background" to "#E6EAF0"),
-            "colorOnSurfaceVariant" to ("on_surface_variant" to "#9AA6B2"),
-            "colorOutline" to ("outline" to "#6E7A86"),
+            "colorOnSurfaceVariant" to ("on_surface_variant" to "#BFC7D1"),
+            "colorOutline" to ("outline" to "#8B95A1"),
             "colorOutlineVariant" to ("outline_variant" to "#3A4450"),
             "colorError" to ("error" to "#F87171"),
             "colorOnError" to ("on_error" to "#3B0A0A"),
-            "colorErrorContainer" to ("error_container" to "#4A1519"),
+            "colorErrorContainer" to ("error_container" to "#5C1616"),
             "colorOnErrorContainer" to ("on_error_container" to "#FFDAD6"),
             "android:windowBackground" to ("background" to "#0B0F14"),
         )
+        assertTrue("AppTheme.Base must map 26+ color roles, maps ${roles.size}", roles.size >= 26)
         for ((attribute, role) in roles) {
             val (resource, hex) = role
             assertTrue("$resource must be $hex", colors.contains("""<color name="$resource">$hex</color>"""))
             assertTrue("theme must map $attribute to $resource",
                 theme.contains("""<item name="$attribute">@color/$resource</item>"""))
         }
-        assertTrue(colors.contains("""<color name="surface">#151B23</color>"""))
+        // Legacy `surface` name kept as an alias of background (same hex, tone 6).
+        assertTrue(colors.contains("""<color name="surface">#0B0F14</color>"""))
         for (attribute in listOf("android:windowLightStatusBar", "android:windowLightNavigationBar")) {
             assertTrue(theme.contains(Regex("""<item name="$attribute"(?:\s[^>]*)?>false</item>""")))
         }
         for (attribute in listOf("android:statusBarColor", "android:navigationBarColor")) {
             assertTrue(theme.contains("""<item name="$attribute">@color/background</item>"""))
         }
+    }
+
+    @Test fun `drawables contain no theme attributes`() {
+        // Concrete-color rule: a ?attr in a drawable crashes when a plain View
+        // constructor loads it (theme=null); pin concrete @color refs instead.
+        val drawableDir = File(resDir, "drawable")
+        val offenders = drawableDir.listFiles().orEmpty().filter { it.extension == "xml" }
+            .filter { it.readText().contains("?attr") }.map { it.name }
+        assertTrue("drawables must not use ?attr anywhere: $offenders", offenders.isEmpty())
+        val android = "http://schemas.android.com/apk/res/android"
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        fun elements(name: String) = parser.parse(File(drawableDir, name)).getElementsByTagName("*").let { nodes ->
+            (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }
+        }
+        assertEquals("@color/secondary_container",
+            elements("bg_status_pill.xml").first { it.tagName == "solid" }.getAttributeNS(android, "color"))
+        for (icon in listOf("ic_search.xml", "ic_delete.xml")) {
+            assertEquals("$icon tint must be concrete",
+                "@color/on_surface_variant", elements(icon).first().getAttributeNS(android, "tint"))
+        }
+    }
+
+    @Test fun `dark palette contrast pairs meet wcag gates`() {
+        val body = 4.5
+        val graphic = 3.0
+        val pairs = listOf(
+            // onSurface on the surface ladder (body text)
+            Triple("#E6EAF0", "#07090C", body),
+            Triple("#E6EAF0", "#121820", body),
+            Triple("#E6EAF0", "#161C25", body),
+            Triple("#E6EAF0", "#1D2530", body),
+            Triple("#E6EAF0", "#252E3A", body),
+            Triple("#E6EAF0", "#0B0F14", body),
+            Triple("#E6EAF0", "#2A3441", body),
+            Triple("#E6EAF0", "#3A4450", body),
+            // onSurfaceVariant on surfaceVariant and the container tones (body text)
+            Triple("#BFC7D1", "#3A4450", body),
+            Triple("#BFC7D1", "#07090C", body),
+            Triple("#BFC7D1", "#121820", body),
+            Triple("#BFC7D1", "#161C25", body),
+            Triple("#BFC7D1", "#1D2530", body),
+            Triple("#BFC7D1", "#252E3A", body),
+            Triple("#BFC7D1", "#0B0F14", body),
+            Triple("#BFC7D1", "#2A3441", body),
+            // Role on-color pairs (body text)
+            Triple("#00382F", "#2DD4BE", body),
+            Triple("#A9F0E1", "#17453E", body),
+            Triple("#1B0630", "#A855F7", body),
+            Triple("#E9D5FF", "#4A1D77", body),
+            Triple("#0C2D40", "#7DD3FC", body),
+            Triple("#BAE6FD", "#164E63", body),
+            Triple("#3B0A0A", "#F87171", body),
+            Triple("#FFDAD6", "#5C1616", body),
+            Triple("#0B0F14", "#E6EAF0", body),
+            // Graphics and large elements
+            Triple("#2DD4BE", "#3A4450", graphic),
+            Triple("#2DD4BE", "#17453E", graphic),
+            Triple("#A855F7", "#0B0F14", graphic),
+            Triple("#F87171", "#0B0F14", graphic),
+            Triple("#7DD3FC", "#0B0F14", graphic),
+        )
+        for ((fg, bg, minRatio) in pairs) assertContrast(fg, bg, minRatio)
     }
 
     @Test fun `app theme keeps dark contrast roles`() {
@@ -147,7 +219,7 @@ class UiResourceContractTest {
             !theme.contains("""<item name="android:alertDialogTheme">"""))
     }
 
-    @Test fun `theme pins medium and extra large corner sizes`() {
+    @Test fun `theme pins small medium and extra large corner sizes`() {
         val theme = values("themes.xml")
         val styles = javax.xml.parsers.DocumentBuilderFactory.newInstance()
             .newDocumentBuilder().parse(File(resDir, "values/themes.xml")).getElementsByTagName("style")
@@ -156,6 +228,7 @@ class UiResourceContractTest {
         val items = appTheme.getElementsByTagName("item")
         val itemsByName = (0 until items.length).map { items.item(it) as org.w3c.dom.Element }
             .associate { it.getAttribute("name") to it.textContent.trim() }
+        assertEquals("chips use CornerSmall", "8dp", itemsByName["shapeCornerSizeSmall"])
         assertEquals("cards use CornerMedium", "12dp", itemsByName["shapeCornerSizeMedium"])
         assertEquals("dialogs use CornerExtraLarge", "28dp", itemsByName["shapeCornerSizeExtraLarge"])
         for (name in listOf("shapeAppearanceSmallComponent", "shapeAppearanceLargeComponent")) {
@@ -260,9 +333,9 @@ class UiResourceContractTest {
         assertEquals("log terminal text must be colorOnSurface",
             "?attr/colorOnSurface", terminalText.getAttributeNS(android, "textColor"))
         val shape = elements(File(resDir, "drawable/bg_log_terminal.xml"))
-        assertEquals("?attr/colorSurfaceContainerLow",
+        assertEquals("@color/surface_container_low",
             shape.first { it.tagName == "solid" }.getAttributeNS(android, "color"))
-        assertEquals("?attr/colorOutlineVariant",
+        assertEquals("@color/outline_variant",
             shape.first { it.tagName == "stroke" }.getAttributeNS(android, "color"))
         assertEquals("12dp", shape.first { it.tagName == "corners" }.getAttributeNS(android, "radius"))
     }
@@ -401,8 +474,8 @@ class UiResourceContractTest {
 
     @Test fun `result banner holds only title and icon and spinner tokens are pinned`() {
         // Task 5: banner contrast gates (on-container on container, 4.5) + spinner indicator/track (3.0).
-        assertContrast("#9CF2E4", "#17453E", 4.5)
-        assertContrast("#FFDAD6", "#4A1519", 4.5)
+        assertContrast("#A9F0E1", "#17453E", 4.5)
+        assertContrast("#FFDAD6", "#5C1616", 4.5)
         assertContrast("#2DD4BE", "#17453E", 3.0)
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder()
@@ -513,7 +586,7 @@ class UiResourceContractTest {
         val badgeFile = File(resDir, "drawable/bg_split_badge.xml")
         assertTrue("bg_split_badge.xml missing", badgeFile.isFile)
         val shape = views(badgeFile)
-        assertEquals("?attr/colorSecondaryContainer", shape.first { it.tagName == "solid" }.getAttributeNS(android, "color"))
+        assertEquals("@color/secondary_container", shape.first { it.tagName == "solid" }.getAttributeNS(android, "color"))
         assertEquals("8dp", shape.first { it.tagName == "corners" }.getAttributeNS(android, "radius"))
 
         val picker = sequenceOf(

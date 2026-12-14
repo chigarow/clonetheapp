@@ -10,6 +10,10 @@
         <item name="colorOnSecondary">@color/on_secondary</item>
         <item name="colorSecondaryContainer">@color/secondary_container</item>
         <item name="colorOnSecondaryContainer">@color/on_secondary_container</item>
+        <item name="colorTertiary">@color/tertiary</item>
+        <item name="colorOnTertiary">@color/on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/on_tertiary_container</item>
         <item name="colorSurface">@color/background</item>
         <item name="colorOnSurface">@color/on_surface</item>
         <item name="colorSurfaceDim">@color/surface_dim</item>
@@ -22,6 +26,7 @@
         <item name="colorSurfaceVariant">@color/surface_variant</item>
         <item name="colorSurfaceInverse">@color/surface_inverse</item>
         <item name="colorOnSurfaceInverse">@color/on_surface_inverse</item>
+        <item name="colorPrimaryInverse">@color/primary_inverse</item>
         <item name="colorOnBackground">@color/on_background</item>
         <item name="colorOnSurfaceVariant">@color/on_surface_variant</item>
         <item name="colorOutline">@color/outline</item>
@@ -30,6 +35,7 @@
         <item name="colorOnError">@color/on_error</item>
         <item name="colorErrorContainer">@color/error_container</item>
         <item name="colorOnErrorContainer">@color/on_error_container</item>
+        <item name="shapeCornerSizeSmall">8dp</item>
         <item name="shapeCornerSizeMedium">12dp</item>
         <item name="shapeCornerSizeExtraLarge">28dp</item>
         <item name="android:windowBackground">@color/background</item>
