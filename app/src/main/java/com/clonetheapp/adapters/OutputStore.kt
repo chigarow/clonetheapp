@@ -41,6 +41,27 @@ sealed interface ExportOutcome {
 internal fun storedNameUsable(name: String): Boolean =
     name.isNotBlank() && name == File(name).name && name != "." && name != ".."
 
+private val ARTIFACT_SUFFIX = Regex("-[0-9a-f]{8}$")
+
+/**
+ * Spec section 12 export document name: `<label>.apk` / `<label>.apks`, regardless
+ * of the uniquifying suffix on the stored artifact name. The label is sanitized
+ * exactly like the pipeline artifact base; without a usable label the artifact's
+ * own name is used with any "-<8hex>" suffix stripped.
+ */
+internal fun exportTitle(label: String?, artifact: CloneArtifact): String {
+    val fileName = when (artifact) {
+        is CloneArtifact.SingleApk -> artifact.file.name
+        is CloneArtifact.ApksArchive -> artifact.file.name
+    }
+    val extension = if (artifact is CloneArtifact.ApksArchive) ".apks" else ".apk"
+    val safeLabel = label?.let { raw ->
+        buildString { for (char in raw) append(if (char == '/' || char == '\\' || char.code < 32) '_' else char) }
+    }?.takeIf { it.isNotEmpty() }
+    val stem = safeLabel ?: fileName.removeSuffix(extension).replace(ARTIFACT_SUFFIX, "")
+    return stem + extension
+}
+
 /** Storage seam: Keep persists locally, Export goes through SAF. Implemented in Task 12. */
 interface OutputStore {
     /** Persists the artifact for reinstall across process death; returns the stored files. */
@@ -48,6 +69,16 @@ interface OutputStore {
 
     /** Launches a SAF create-document flow for the artifact; reports the outcome. */
     fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit)
+
+    /**
+     * Label-aware export: [label] is the clone label the VM passes so the created
+     * document keeps its spec-section-12 name (`<label>.apk` / `<label>.apks`)
+     * even though the stored artifact carries a uniquifying suffix. Stores that
+     * only implement the two-arg form keep working through this default.
+     */
+    fun export(artifact: CloneArtifact, label: String?, onResult: (ExportOutcome) -> Unit) {
+        export(artifact, onResult)
+    }
 
     /**
      * Registers the tree-revoked/fail handler. Implementations may fire it from
@@ -74,8 +105,9 @@ interface OutputStore {
  * best-effort mirrors it into the user-picked persisted tree when one exists.
  * Revoked tree access fires the registered [setOnTreeRevoked] handler (typed
  * error + re-pick prompt), possibly from a worker thread.
- * Export is ACTION_CREATE_DOCUMENT titled with the artifact file name, which is
- * the pipeline's <label>.apk / <label>.apks naming.
+ * Export is ACTION_CREATE_DOCUMENT titled by [exportTitle]: the spec-section-12
+ * <label>.apk / <label>.apks name, derived from the VM-passed label rather than
+ * the suffixed stored artifact name.
  */
 class AndroidOutputStore(private val activity: Activity) : OutputStore {
     private val prefs = activity.getSharedPreferences(PREFS, Activity.MODE_PRIVATE)
@@ -140,13 +172,16 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         return removed
     }
 
-    override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) {
+    override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) =
+        export(artifact, null, onResult)
+
+    override fun export(artifact: CloneArtifact, label: String?, onResult: (ExportOutcome) -> Unit) {
         pendingExport = onResult
         pendingExportFile = artifact.outermostFile()
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/octet-stream"
-            putExtra(Intent.EXTRA_TITLE, artifact.outermostFile().name)
+            putExtra(Intent.EXTRA_TITLE, exportTitle(label, artifact))
         }
         activity.startActivityForResult(intent, REQUEST_EXPORT)
     }

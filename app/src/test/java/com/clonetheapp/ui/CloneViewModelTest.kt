@@ -18,6 +18,7 @@ import com.clonetheapp.adapters.InstalledAppsAdapter
 import com.clonetheapp.adapters.KeyBackupManager
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.SafAdapter
+import com.clonetheapp.adapters.exportTitle
 import com.clonetheapp.adapters.storedNameUsable
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
@@ -1482,6 +1483,28 @@ class CloneViewModelTest {
         }
     }
 
+    /** Captures the label the VM hands to the store for the export document title. */
+    private class CapturingExportOutput : OutputStore {
+        var label: String? = null
+        var exported: CloneArtifact? = null
+
+        override fun keep(artifact: CloneArtifact): List<File> = listOf(
+            when (artifact) {
+                is CloneArtifact.SingleApk -> artifact.file
+                is CloneArtifact.ApksArchive -> artifact.file
+            },
+        )
+
+        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) =
+            onResult(ExportOutcome.Exported)
+
+        override fun export(artifact: CloneArtifact, label: String?, onResult: (ExportOutcome) -> Unit) {
+            exported = artifact
+            this.label = label
+            onResult(ExportOutcome.Exported)
+        }
+    }
+
     /** Presence gate for an in-flight update check: the first source lookup parks on [gate]. */
     private class GatedFacts(private val entered: CountDownLatch, private val gate: CountDownLatch) : InstalledAppsAdapter {
         override fun listInstalled() = listOf(
@@ -2706,6 +2729,122 @@ class CloneViewModelTest {
         assertEquals("com.foo2", install.seenPackage)
     }
 
+    @Test fun `reinstall of the older of two same labeled clones installs the right package`() {
+        val storeDir = fakeStoreDir()
+        val older = File(storeDir, "Photos-11111111.apk").apply { writeBytes(byteArrayOf(1)) }
+        val newer = File(storeDir, "Photos-22222222.apk").apply { writeBytes(byteArrayOf(2)) }
+        val install = CapturingInstall()
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2", "com.foo3"))
+        val vm = vm(
+            install = install,
+            output = FakeStoredOutput(storeDir),
+            installed = installed,
+            inspectBasePackage = { files -> if (files.first().name == older.name) "com.foo2" else "com.foo3" },
+        )
+        vm.onHistoryMessage = {}
+
+        vm.reinstall(reinstallEntry(clone = "com.foo2", artifactFile = older.name))
+
+        assertEquals("the older clone reinstalls its own package", "com.foo2", install.seenPackage)
+        assertEquals(listOf(older), install.seenMembers)
+
+        vm.reinstall(reinstallEntry(clone = "com.foo3", artifactFile = newer.name))
+
+        assertEquals("com.foo3", install.seenPackage)
+        assertEquals(listOf(newer), install.seenMembers)
+    }
+
+    @Test fun `forced hash collision reports unavailable and never installs the wrong clone`() {
+        val storeDir = fakeStoreDir()
+        // One shared stored file (the forced-collision state); it actually holds com.foo3's clone.
+        File(storeDir, "Photos-deadbeef.apk").writeBytes(byteArrayOf(2))
+        val install = CapturingInstall()
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2", "com.foo3"))
+        val vm = vm(
+            install = install,
+            output = FakeStoredOutput(storeDir),
+            installed = installed,
+            inspectBasePackage = { "com.foo3" },
+        )
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        val older = reinstallEntry(clone = "com.foo2", artifactFile = "Photos-deadbeef.apk")
+
+        vm.reinstall(older)
+
+        assertTrue(notices.any { it == HistoryNotice.Unavailable(older) })
+        assertEquals("a collision must never install the other clone", 0, install.claims)
+        assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `legacy entry re-clone deletes the old unsuffixed stored file when unreferenced`() {
+        val storeDir = fakeStoreDir()
+        val legacy = File(storeDir, "Photos 2.apk").apply { writeBytes(byteArrayOf(1)) }
+        val history = ListingHistory(listOf(reinstallEntry(clone = "com.foo2", artifactFile = "Photos 2.apk")))
+        val vm = vm(
+            output = FakeStoredOutput(storeDir),
+            history = history,
+            runPipeline = { _, _, _, _ -> CloneArtifact.SingleApk(File(storeDir, "Photos 2-deadbeef.apk")) },
+        )
+
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+
+        assertTrue(vm.state is CloneState.Done)
+        assertEquals("Photos 2-deadbeef.apk", history.entries.single().artifactFile)
+        assertFalse("the pre-suffix file must be cleaned when nothing references it", legacy.exists())
+    }
+
+    @Test fun `legacy stored file shared with another entry survives a re-clone upsert`() {
+        val storeDir = fakeStoreDir()
+        val shared = File(storeDir, "Photos 2.apk").apply { writeBytes(byteArrayOf(1)) }
+        val history = ListingHistory(
+            listOf(
+                reinstallEntry(clone = "com.foo2", artifactFile = "Photos 2.apk"),
+                reinstallEntry(clone = "com.foo3", artifactFile = "Photos 2.apk"),
+            ),
+        )
+        val vm = vm(
+            output = FakeStoredOutput(storeDir),
+            history = history,
+            runPipeline = { _, _, _, _ -> CloneArtifact.SingleApk(File(storeDir, "Photos 2-deadbeef.apk")) },
+        )
+
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+
+        assertTrue(vm.state is CloneState.Done)
+        assertTrue("a still-referenced legacy file must survive", shared.exists())
+    }
+
+    @Test fun `export title stays the label name for a collided artifact`() {
+        val output = CapturingExportOutput()
+        val vm = vm(
+            output = output,
+            runPipeline = { _, _, _, _ ->
+                CloneArtifact.ApksArchive(File("/fake/Photos 2-deadbeef.apks"), emptyList())
+            },
+        )
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+
+        vm.export()
+
+        assertEquals("the VM passes the clone label, not the suffixed file name", "Photos 2", output.label)
+        assertEquals("Photos 2.apks", exportTitle(output.label, output.exported!!))
+    }
+
+    @Test fun `exportTitle derives the spec section 12 name from the label`() {
+        assertEquals(
+            "Photos.apk",
+            exportTitle("Photos", CloneArtifact.SingleApk(File("/fake/Photos-deadbeef.apk"))),
+        )
+        assertEquals(
+            "Photos.apks",
+            exportTitle("Photos", CloneArtifact.ApksArchive(File("/fake/Photos-deadbeef.apks"), emptyList())),
+        )
+    }
+
     @Test fun `a successful reinstall marks installed and refreshes the row to Up to date`() {
         val storeDir = fakeStoreDir()
         File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
@@ -2863,6 +3002,8 @@ class CloneViewModelTest {
 
     @Test fun `storedNameUsable admits a dot-leading artifact name and rejects blank, traversal, and dot segments`() {
         assertTrue(storedNameUsable(".hidden.apk"))
+        assertTrue("suffixed artifact names are usable stored names", storedNameUsable("Photos 2-deadbeef.apk"))
+        assertTrue(storedNameUsable("Photos 2-deadbeef.apks"))
         assertFalse(storedNameUsable(""))
         assertFalse(storedNameUsable("  "))
         assertFalse(storedNameUsable("../evil.apk"))

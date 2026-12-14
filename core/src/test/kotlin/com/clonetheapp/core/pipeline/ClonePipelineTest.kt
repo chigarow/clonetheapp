@@ -72,6 +72,11 @@ class ClonePipelineTest {
 
     private fun goldenSource() = signedGolden(File(temp.root, "golden-source.apk"))
 
+    /** Independent expectation for the artifact-name suffix (full SHA-256 hex, first 8). */
+    private fun sha8(value: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }.take(8)
+
     /** Council B1 pin: the pipeline keys identity off the manifest, never the file name. */
     @Test
     fun `pipeline is green with a source file name that differs from the manifest package`() {
@@ -225,7 +230,7 @@ class ClonePipelineTest {
             ApkSource.FileSource(goldenSource()), goldenSpec, temp.newFolder("work-plain"), outDir, device,
         )
         val single = artifact as CloneArtifact.SingleApk
-        assertEquals(File(outDir, "Golden Clone.apk"), single.file)
+        assertEquals(File(outDir, "Golden Clone-${sha8("com.clonetheapp.golden.clone")}.apk"), single.file)
         val doc = manifestOf(single.file)
         assertEquals("com.clonetheapp.golden.clone", doc.packageName)
         assertEquals("Golden Clone", attr(doc, "application", "label"))
@@ -268,7 +273,7 @@ class ClonePipelineTest {
         val spec = CloneSpec("com.example", "com.clone.app", labelLiteral = null, keepOriginalLabel = true)
         val artifact = pipeline().run(source, spec, temp.newFolder("work-split"), outDir, device)
         val archive = artifact as CloneArtifact.ApksArchive
-        assertEquals(File(outDir, "com.example.apks"), archive.file)
+        assertEquals(File(outDir, "com.example-${sha8("com.clone.app")}.apks"), archive.file)
         assertEquals(3, archive.members.size)
         for (member in archive.members) {
             assertTrue("member ${member.name} must verify", signer.verify(member).schemes.contains(2))
@@ -369,7 +374,7 @@ class ClonePipelineTest {
         val artifact = pipeline().run(
             ApkSource.FileSource(goldenSource()), spec, temp.newFolder("work-keep"), temp.newFolder("out-keep"), device,
         ) as CloneArtifact.SingleApk
-        assertEquals("com.clonetheapp.golden.apk", artifact.file.name)
+        assertEquals("com.clonetheapp.golden-${sha8("com.clonetheapp.golden.clone")}.apk", artifact.file.name)
         assertEquals("Clône 🌍", attr(manifestOf(artifact.file), "application", "label"))
     }
 
@@ -404,8 +409,101 @@ class ClonePipelineTest {
                 temp.newFolder("work-name-$out"), temp.newFolder("out-name-$out"), device,
             ) as CloneArtifact.SingleApk
         }
-        assertEquals("a_b_c.apk", run("a/b\\c", "separators").file.name)
-        assertEquals("app.apk", run("", "empty").file.name)
+        assertEquals("a_b_c-${sha8(goldenSpec.clonePackage)}.apk", run("a/b\\c", "separators").file.name)
+        assertEquals("app-${sha8(goldenSpec.clonePackage)}.apk", run("", "empty").file.name)
+    }
+
+    // ---------------------------------------------------------------- Task 3: unique artifact naming
+
+    @Test
+    fun `same source label two clone packages publish distinct artifacts without overwrite`() {
+        val outDir = temp.newFolder("out-collide")
+        val specA = goldenSpec.copy(clonePackage = "com.clonetheapp.golden.clonea")
+        val specB = goldenSpec.copy(clonePackage = "com.clonetheapp.golden.cloneb")
+        val a = pipeline().run(
+            ApkSource.FileSource(goldenSource()), specA, temp.newFolder("work-collide-a"), outDir, device,
+        ) as CloneArtifact.SingleApk
+        val b = pipeline().run(
+            ApkSource.FileSource(goldenSource()), specB, temp.newFolder("work-collide-b"), outDir, device,
+        ) as CloneArtifact.SingleApk
+        assertEquals("Golden Clone-${sha8(specA.clonePackage)}.apk", a.file.name)
+        assertEquals("Golden Clone-${sha8(specB.clonePackage)}.apk", b.file.name)
+        assertEquals(2, outDir.listFiles()?.size)
+        assertEquals(specA.clonePackage, manifestOf(a.file).packageName)
+        assertEquals(specB.clonePackage, manifestOf(b.file).packageName)
+    }
+
+    @Test
+    fun `any publish order is idempotent`() {
+        val outDir = temp.newFolder("out-order")
+        val specA = goldenSpec.copy(clonePackage = "com.clonetheapp.golden.clonea")
+        val specB = goldenSpec.copy(clonePackage = "com.clonetheapp.golden.cloneb")
+        val firstB = pipeline().run(
+            ApkSource.FileSource(goldenSource()), specB, temp.newFolder("work-order-b1"), outDir, device,
+        ) as CloneArtifact.SingleApk
+        val a = pipeline().run(
+            ApkSource.FileSource(goldenSource()), specA, temp.newFolder("work-order-a"), outDir, device,
+        ) as CloneArtifact.SingleApk
+        val aBytes = a.file.readBytes()
+        val secondB = pipeline().run(
+            ApkSource.FileSource(goldenSource()), specB, temp.newFolder("work-order-b2"), outDir, device,
+        ) as CloneArtifact.SingleApk
+        assertEquals("re-publishing B keeps B's single suffixed name", firstB.file.name, secondB.file.name)
+        assertEquals(2, outDir.listFiles()?.size)
+        assertTrue("A's artifact must be untouched by B's re-publish", aBytes.contentEquals(a.file.readBytes()))
+        assertEquals(specA.clonePackage, manifestOf(a.file).packageName)
+        assertEquals(specB.clonePackage, manifestOf(secondB.file).packageName)
+    }
+
+    @Test
+    fun `same package re-clone replaces its own suffixed name`() {
+        val outDir = temp.newFolder("out-reclone")
+        val first = pipeline().run(
+            ApkSource.FileSource(goldenSource()), goldenSpec, temp.newFolder("work-reclone-1"), outDir, device,
+        ) as CloneArtifact.SingleApk
+        val second = pipeline().run(
+            ApkSource.FileSource(goldenSource()), goldenSpec, temp.newFolder("work-reclone-2"), outDir, device,
+        ) as CloneArtifact.SingleApk
+        assertEquals(first.file.name, second.file.name)
+        assertEquals("Golden Clone-${sha8(goldenSpec.clonePackage)}.apk", second.file.name)
+        assertEquals(1, outDir.listFiles()?.size)
+    }
+
+    @Test
+    fun `same labeled split sets publish distinct archives without overwrite`() {
+        val src = temp.newFolder("src-collide-split")
+        val source = splitSet(
+            src, 26,
+            "config.en.apk" to richManifest("com.example", minSdk = 26, split = "config.en"),
+        )
+        val outDir = temp.newFolder("out-collide-split")
+        val specA = CloneSpec("com.example", "com.clone.a", labelLiteral = null, keepOriginalLabel = true)
+        val specB = CloneSpec("com.example", "com.clone.b", labelLiteral = null, keepOriginalLabel = true)
+        val a = pipeline().run(source, specA, temp.newFolder("work-collide-split-a"), outDir, device) as CloneArtifact.ApksArchive
+        val b = pipeline().run(source, specB, temp.newFolder("work-collide-split-b"), outDir, device) as CloneArtifact.ApksArchive
+        assertEquals("com.example-${sha8(specA.clonePackage)}.apks", a.file.name)
+        assertEquals("com.example-${sha8(specB.clonePackage)}.apks", b.file.name)
+        assertEquals(2, outDir.listFiles()?.size)
+    }
+
+    @Test
+    fun `resolveArtifactName always suffixes and respects the 255 byte filename limit`() {
+        assertEquals("Photos-${sha8("com.foo2")}.apk", resolveArtifactName("Photos.apk", "com.foo2"))
+        val resolved = resolveArtifactName("a".repeat(300) + ".apk", "com.foo2")
+        assertTrue("result fits 255 bytes", resolved.toByteArray(Charsets.UTF_8).size <= 255)
+        assertTrue(resolved.endsWith("-${sha8("com.foo2")}.apk"))
+        val emoji = resolveArtifactName("🌍".repeat(100) + ".apks", "com.foo2")
+        assertTrue("multi-byte base fits 255 bytes", emoji.toByteArray(Charsets.UTF_8).size <= 255)
+        assertTrue(emoji.endsWith("-${sha8("com.foo2")}.apks"))
+        assertFalse("truncation must not split a multi-byte character", emoji.contains('\uFFFD'))
+    }
+
+    @Test
+    fun `resolveArtifactName honors the injected digest seam`() {
+        val a = resolveArtifactName("Photos.apk", "com.a") { "deadbeef" }
+        val b = resolveArtifactName("Photos.apk", "com.b") { "deadbeef" }
+        assertEquals("Photos-deadbeef.apk", a)
+        assertEquals("a forced collision yields one shared name", a, b)
     }
 
     // ---------------------------------------------------------------- Fix round 1
@@ -691,7 +789,7 @@ class ClonePipelineTest {
                 PipelineEvent(PipelineStage.SIGN, detail = "v2"),
                 PipelineEvent(PipelineStage.SIGN, "base.apk", "ok"),
                 PipelineEvent(PipelineStage.SIGN, "config.en.apk", "ok"),
-                PipelineEvent(PipelineStage.PUBLISH, detail = "com.example.apks"),
+                PipelineEvent(PipelineStage.PUBLISH, detail = "com.example-${sha8("com.clone.app")}.apks"),
             ),
             events,
         )

@@ -24,6 +24,7 @@ import com.clonetheapp.core.zip.ApkRebuilder
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -335,7 +336,7 @@ class ClonePipeline(
             for (char in requested) append(if (char == '/' || char == '\\' || char.code < 32) '_' else char)
         }
         val extension = if (archive) ".apks" else ".apk"
-        return "${safe.ifEmpty { "app" }}$extension"
+        return resolveArtifactName("${safe.ifEmpty { "app" }}$extension", spec.clonePackage)
     }
 
     private companion object {
@@ -347,4 +348,44 @@ class ClonePipeline(
         const val EOCD_SIGNATURE = 0x06054b50L
         const val CENTRAL_SIGNATURE = 0x02014b50L
     }
+}
+
+/** First 8 lowercase hex chars of the SHA-256 digest of [value] (UTF-8). */
+internal fun sha8Hex(value: String): String =
+    MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }.take(8)
+
+/**
+ * Unique stored name for a published artifact: [base] (a full file name, extension
+ * included) with "-<sha8 of clonePackage>" inserted before the extension. Always
+ * suffixed, so two clone packages sharing one source label never overwrite each
+ * other's artifact, while a same-package re-clone deterministically replaces its
+ * own file. The result fits the 255-byte filename limit by truncating the base
+ * stem's UTF-8 bytes (the suffix and extension stay intact, and no multi-byte
+ * character is split). [sha] is an internal test seam (forced-collision evidence);
+ * production call sites never pass it.
+ */
+internal fun resolveArtifactName(
+    base: String,
+    clonePackage: String,
+    sha: (String) -> String = ::sha8Hex,
+): String {
+    val dot = base.lastIndexOf('.')
+    val stem = if (dot > 0) base.substring(0, dot) else base
+    val extension = if (dot > 0) base.substring(dot) else ""
+    val suffix = "-" + sha(clonePackage).take(8)
+    val budget = 255 - suffix.toByteArray(Charsets.UTF_8).size - extension.toByteArray(Charsets.UTF_8).size
+    val fitted = StringBuilder()
+    var used = 0
+    var index = 0
+    while (index < stem.length) {
+        val codePoint = stem.codePointAt(index)
+        val char = String(Character.toChars(codePoint))
+        val bytes = char.toByteArray(Charsets.UTF_8).size
+        if (used + bytes > budget) break
+        fitted.append(char)
+        used += bytes
+        index += Character.charCount(codePoint)
+    }
+    return "$fitted$suffix$extension"
 }

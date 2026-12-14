@@ -942,7 +942,8 @@ class CloneViewModel(
         if (exportInFlight) return // B6: a superseding request would overwrite the pending slot
         exportInFlight = true
         onUpdate?.invoke() // shell disables the control before the picker opens
-        output.export(toExport) { outcome ->
+        val exportLabel = runContext?.spec?.let { it.labelLiteral ?: it.originalPackage }
+        output.export(toExport, exportLabel) { outcome ->
             // R3-2: the store posts this to main; a genuine finish may have landed
             // while the picker was open (or the copy ran), so never touch the old sink.
             if (disposed) return@export
@@ -1200,7 +1201,17 @@ class CloneViewModel(
         launchHistoryWrite {
             // Provenance only: a PM throw leaves the version null, never aborts the hop.
             val version = runCatching { installedApps.packageFacts(spec.originalPackage)?.versionCode }.getOrNull()
+            // Legacy-only cleanup (v1.5): a pre-suffix stored name replaced by this
+            // run's suffixed name is deleted once no surviving entry references it
+            // (the same filename refcount deleteHistoryEntries applies). A failed
+            // upsert leaves the previous entry in place, so nothing is unreferenced.
+            val previousFile = history.list().firstOrNull { it.clonePackage == spec.clonePackage }?.artifactFile
             runCatching { history.upsert(entry.copy(sourceVersionCode = version)) }
+            if (previousFile != null && previousFile != entry.artifactFile &&
+                history.list().none { it.artifactFile == previousFile }
+            ) {
+                output.deleteStoredArtifact(previousFile)
+            }
             scope.launch {
                 if (disposed || runGeneration != gen) return@launch
                 if (autoInstallRun == gen) {
