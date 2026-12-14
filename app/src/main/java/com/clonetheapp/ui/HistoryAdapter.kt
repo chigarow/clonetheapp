@@ -43,7 +43,7 @@ class HistoryAdapter(
         view.findViewById<TextView>(R.id.txt_history_label).text = row.displayLabel
         view.findViewById<TextView>(R.id.txt_history_subtitle).text = subtitle(row)
         val statusView = view.findViewById<TextView>(R.id.txt_history_status)
-        statusView.text = statusLine(row.status)
+        statusView.text = historyStatusText(context, row.status)
         val pillAttr = statusPillAttr(row.status)
         val pillTextAttr = statusPillTextAttr(row.status)
         if (pillAttr != null && pillTextAttr != null) {
@@ -76,11 +76,13 @@ class HistoryAdapter(
         return text.toString()
     }
 
-    private fun statusLine(status: HistoryStatus): String = when (status) {
-        HistoryStatus.UpdateAvailable -> context.getString(R.string.history_status_update_available)
-        HistoryStatus.UpToDate -> context.getString(R.string.history_status_up_to_date)
-        HistoryStatus.NotInstalled -> context.getString(R.string.history_status_not_installed)
-        HistoryStatus.SourceMissing -> context.getString(R.string.history_status_source_missing)
-        HistoryStatus.NotUpdatable -> context.getString(R.string.history_status_not_updatable)
-    }
+}
+
+/** Shared status line for history rows and the landing recent strip. */
+internal fun historyStatusText(context: Context, status: HistoryStatus): String = when (status) {
+    HistoryStatus.UpdateAvailable -> context.getString(R.string.history_status_update_available)
+    HistoryStatus.UpToDate -> context.getString(R.string.history_status_up_to_date)
+    HistoryStatus.NotInstalled -> context.getString(R.string.history_status_not_installed)
+    HistoryStatus.SourceMissing -> context.getString(R.string.history_status_source_missing)
+    HistoryStatus.NotUpdatable -> context.getString(R.string.history_status_not_updatable)
 }

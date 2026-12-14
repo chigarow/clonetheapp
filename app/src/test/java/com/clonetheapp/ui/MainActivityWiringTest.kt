@@ -4,6 +4,8 @@ import android.view.View
 import com.clonetheapp.adapters.AppEntry
 import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.ExportOutcome
+import com.clonetheapp.adapters.HistoryEntry
+import com.clonetheapp.adapters.HistoryStatus
 import com.clonetheapp.adapters.HistoryStore
 import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstallIntent
@@ -432,6 +434,111 @@ class MainActivityWiringTest {
             refreshed.visible().map { it.packageName },
         )
         assertEquals("com.coffee.filters", refreshed.select(1)?.packageName)
+    }
+
+    // --- v1.6 Task 2: landing screen wiring ---
+
+    private fun mainActivitySource(): String = sequenceOf(
+        File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+        File("app/src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+    ).first { it.isFile }.readText()
+
+    private fun sourceBlock(source: String, signature: String): String {
+        val start = source.indexOf(signature)
+        assertTrue("MainActivity missing $signature", start >= 0)
+        val rest = source.substring(start + signature.length)
+        val end = Regex("""\n    (?:private |override |internal |@Suppress)|\n\}""").find(rest)?.range?.first
+            ?: rest.length
+        return rest.take(end)
+    }
+
+    @Test
+    fun `home screen maps landing to screen_home and picker to sources`() {
+        assertEquals(com.clonetheapp.R.layout.screen_home, homeScreenLayout(HomeScreen.LANDING))
+        assertEquals(com.clonetheapp.R.layout.screen_sources, homeScreenLayout(HomeScreen.PICKER))
+    }
+
+    @Test
+    fun `on resume refresh gate covers landing and sources until picker lands`() {
+        assertTrue(homeRefreshActive(com.clonetheapp.R.layout.screen_home))
+        assertTrue(homeRefreshActive(com.clonetheapp.R.layout.screen_sources))
+        assertFalse(homeRefreshActive(com.clonetheapp.R.layout.screen_form))
+        assertFalse(homeRefreshActive(com.clonetheapp.R.layout.screen_history))
+        val source = mainActivitySource()
+        val onResume = sourceBlock(source, "override fun onResume()")
+        assertTrue("onResume must gate on homeRefreshActive", onResume.contains("homeRefreshActive(currentScreen)"))
+        val refresh = sourceBlock(source, "private fun refreshHomeApps()")
+        assertTrue("refreshHomeApps bail must use the widened gate", refresh.contains("homeRefreshActive(currentScreen)"))
+    }
+
+    @Test
+    fun `landing recent strip hides when recent entries are empty`() {
+        assertEquals(View.GONE, recentStripVisibility(emptyList()))
+        val row = HistoryRowModel(
+            entry = HistoryEntry(
+                clonePackage = "com.foo.clone",
+                originalPackage = "com.foo",
+                originalLabel = "Photos",
+                labelLiteral = null,
+                keepOriginalLabel = true,
+                sourceKind = "installed",
+                sourceVersionCode = 3L,
+                createdAtMs = 1L,
+                updatedAtMs = 2L,
+                lastInstall = "",
+            ),
+            status = HistoryStatus.NotInstalled,
+            displayLabel = "Photos",
+            sourceVersionCode = 3L,
+        )
+        assertEquals(View.VISIBLE, recentStripVisibility(listOf(row)))
+        val source = mainActivitySource()
+        val landing = sourceBlock(source, "private fun renderLanding()")
+        assertTrue(
+            "renderLanding must drive strip visibility from vm.recentEntries",
+            landing.contains("recentStripVisibility(vm.recentEntries)"),
+        )
+    }
+
+    @Test
+    fun `landing wiring inflates menu in code and routes buttons and recent rows`() {
+        val source = mainActivitySource()
+        val wireLanding = sourceBlock(source, "private fun wireLanding()")
+        assertTrue(
+            "landing toolbar inflates menu_home in code",
+            wireLanding.contains("findViewById<MaterialToolbar>(R.id.toolbar_home)") &&
+                wireLanding.contains("bindHomeMenu("),
+        )
+        val menu = sourceBlock(source, "private fun bindHomeMenu(")
+        assertTrue("bindHomeMenu inflates menu_home", menu.contains("inflateMenu(R.menu.menu_home)"))
+        assertTrue(
+            "history menu item uses openHistory",
+            menu.contains("R.id.action_history") && menu.contains("openHistory()"),
+        )
+        assertTrue(
+            "btn_clone_app goes to the picker",
+            wireLanding.contains("R.id.btn_clone_app") && wireLanding.contains("vm.homeScreen = HomeScreen.PICKER"),
+        )
+        assertTrue(
+            "btn_clone_file starts the SAF pick",
+            wireLanding.contains("R.id.btn_clone_file") && wireLanding.contains("vm.pickApkFile()"),
+        )
+        assertTrue(
+            "btn_open_history opens history",
+            wireLanding.contains("R.id.btn_open_history") && wireLanding.contains("openHistory()"),
+        )
+        val openHistory = sourceBlock(source, "private fun openHistory()")
+        assertTrue(
+            "openHistory is the menu history path",
+            openHistory.contains("vm.showHistory = true") && openHistory.contains("vm.loadHistory()"),
+        )
+        val landing = sourceBlock(source, "private fun renderLanding()")
+        assertTrue("renderLanding inflates row_recent bindings", landing.contains("R.layout.row_recent"))
+        assertTrue("recent rows bind icons via PackageManager", landing.contains("getApplicationIcon("))
+        assertTrue("recent rows open history on tap", landing.contains("setOnClickListener { openHistory() }"))
+        assertTrue("render dispatches the landing screen", source.contains("R.layout.screen_home -> renderLanding()"))
+        assertTrue("wire dispatches the landing screen", source.contains("R.layout.screen_home -> wireLanding()"))
+        assertTrue("screenFor maps Idle through homeScreenLayout", source.contains("homeScreenLayout(vm.homeScreen)"))
     }
 
     @Test

@@ -136,4 +136,8 @@
     <string name="source_card_xapk">XAPK file</string>
     <string name="source_card_apkm">APKM file</string>
     <string name="source_card_apks">APKS file</string>
+    <string name="home_hero_title">Clone any app on this device</string>
+    <string name="home_hero_support">Run a second copy of an app with its own package name and signing key.</string>
+    <string name="home_clone_app">Clone an app</string>
+    <string name="home_clone_file">From APK file</string>
 </resources>

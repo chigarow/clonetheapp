@@ -270,6 +270,8 @@ class UiResourceContractTest {
     @Test fun `pinned layout IDs remain present`() {
         val inventory = mapOf(
             "screen_sources" to setOf("toolbar_sources", "search_bar_home", "search_view_home", "chip_group_source", "chip_mode_apps", "chip_mode_files", "group_file_cards", "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty"),
+            "screen_home" to setOf("toolbar_home", "card_home_hero", "img_home_brand", "txt_home_hero_title", "txt_home_hero_support", "btn_clone_app", "btn_clone_file", "btn_open_history", "strip_recent"),
+            "row_recent" to setOf("img_recent_icon", "txt_recent_label", "txt_recent_status"),
             "screen_history" to setOf("btn_history_back", "txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
             "row_history" to setOf("txt_history_label", "txt_history_subtitle", "txt_history_status", "btn_history_update"),
             "screen_form" to setOf("txt_form_title", "form_panel", "card_source_summary", "txt_source_name", "txt_source_pkg", "txt_output_dir", "edt_package", "chip_suggest_package", "edt_label", "chip_suggest_label", "swt_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run", "steps_pipeline", "txt_step_0", "txt_step_1", "txt_step_2", "txt_step_3", "txt_step_4", "txt_step_5"),
@@ -684,8 +686,91 @@ class UiResourceContractTest {
             writes.single().contains("installProgressVisible(state)"))
     }
 
+    @Test fun `home landing pins nested scroll root res-auto toolbar title styles and recent row`() {
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val app = "http://schemas.android.com/apk/res-auto"
+        val file = File(resDir, "layout/screen_home.xml")
+        assertTrue("screen_home.xml missing", file.isFile)
+        val doc = parser.parse(file)
+        val root = doc.documentElement
+        // Root NestedScrollView so hero + buttons scroll at 200% font (screen_form pattern).
+        assertEquals("androidx.core.widget.NestedScrollView", root.tagName)
+        assertEquals("match_parent", root.getAttributeNS(android, "layout_width"))
+        assertEquals("match_parent", root.getAttributeNS(android, "layout_height"))
+        val elements = root.getElementsByTagName("*")
+        val views = listOf(root) + (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        fun bareId(view: org.w3c.dom.Element) = view.getAttributeNS(android, "id").removePrefix("@+id/")
+        fun byId(id: String) = views.first { bareId(it) == id }
+        fun isInside(id: String, ancestorId: String): Boolean {
+            var node = byId(id).parentNode
+            while (node is org.w3c.dom.Element) {
+                if (bareId(node) == ancestorId) return true
+                node = node.parentNode
+            }
+            return false
+        }
+        val toolbar = byId("toolbar_home")
+        assertEquals("com.google.android.material.appbar.MaterialToolbar", toolbar.tagName)
+        // D2: AppCompat Toolbar reads the app-namespace title and ignores android:title.
+        assertEquals("@string/app_name", toolbar.getAttributeNS(app, "title"))
+        assertEquals("android:title must stay absent", "", toolbar.getAttributeNS(android, "title"))
+        assertTrue("D11: landing toolbar carries no app:menu in XML", !toolbar.hasAttributeNS(app, "menu"))
+        val hero = byId("card_home_hero")
+        assertEquals("com.google.android.material.card.MaterialCardView", hero.tagName)
+        val brand = byId("img_home_brand")
+        assertEquals("ImageView", brand.tagName)
+        assertEquals("@mipmap/ic_launcher_foreground", brand.getAttributeNS(android, "src"))
+        assertTrue("brand image lives inside the hero card", isInside("img_home_brand", "card_home_hero"))
+        assertEquals("@string/home_hero_title", byId("txt_home_hero_title").getAttributeNS(android, "text"))
+        assertEquals("@string/home_hero_support", byId("txt_home_hero_support").getAttributeNS(android, "text"))
+        assertTrue("hero headline lives inside the hero card", isInside("txt_home_hero_title", "card_home_hero"))
+        assertTrue("hero support text lives inside the hero card", isInside("txt_home_hero_support", "card_home_hero"))
+        for ((id, style) in mapOf(
+            "btn_clone_app" to "@style/Widget.Material3.Button",
+            "btn_clone_file" to "@style/Widget.Material3.Button.TonalButton",
+            "btn_open_history" to "@style/Widget.Material3.Button.OutlinedButton",
+        )) {
+            val button = byId(id)
+            assertEquals("com.google.android.material.button.MaterialButton", button.tagName)
+            assertEquals("$id style", style, button.getAttribute("style"))
+            assertEquals("$id 48dp target", "48dp", button.getAttributeNS(android, "minHeight"))
+            assertEquals("$id escapes the 320dp M3 cap", "@null", button.getAttributeNS(android, "maxWidth"))
+            assertEquals("$id wraps height at 200% font", "wrap_content", button.getAttributeNS(android, "layout_height"))
+        }
+        assertEquals("@string/home_clone_app", byId("btn_clone_app").getAttributeNS(android, "text"))
+        assertEquals("@string/home_clone_file", byId("btn_clone_file").getAttributeNS(android, "text"))
+        assertEquals("@string/nav_history", byId("btn_open_history").getAttributeNS(android, "text"))
+        val strip = byId("strip_recent")
+        assertEquals("LinearLayout", strip.tagName)
+        assertEquals("vertical", strip.getAttributeNS(android, "orientation"))
+        assertEquals("gone", strip.getAttributeNS(android, "visibility"))
+        val strings = values("strings.xml")
+        for ((name, text) in listOf(
+            "home_hero_title" to "Clone any app on this device",
+            "home_clone_app" to "Clone an app",
+            "home_clone_file" to "From APK file",
+        )) {
+            assertTrue("strings.xml pin $name", strings.contains("<string name=\"$name\">$text</string>"))
+        }
+        assertTrue("strings.xml missing home_hero_support", strings.contains("name=\"home_hero_support\""))
+        val rowFile = File(resDir, "layout/row_recent.xml")
+        assertTrue("row_recent.xml missing", rowFile.isFile)
+        val rowDoc = parser.parse(rowFile)
+        val rowElements = rowDoc.getElementsByTagName("*")
+        val rowViews = (0 until rowElements.length).map { rowElements.item(it) as org.w3c.dom.Element }
+        fun rowById(id: String) = rowViews.first { bareId(it) == id }
+        assertEquals("wrap_content", rowDoc.documentElement.getAttributeNS(android, "layout_height"))
+        assertEquals("48dp", rowDoc.documentElement.getAttributeNS(android, "minHeight"))
+        assertEquals("?attr/selectableItemBackground", rowDoc.documentElement.getAttributeNS(android, "background"))
+        assertEquals("ImageView", rowById("img_recent_icon").tagName)
+        assertEquals("TextView", rowById("txt_recent_label").tagName)
+        assertEquals("TextView", rowById("txt_recent_status").tagName)
+    }
+
     @Test fun `pinned screen layouts exist`() {
-        for (name in listOf("screen_sources", "screen_form", "screen_result", "dialog_key_backup")) {
+        for (name in listOf("screen_home", "row_recent", "screen_sources", "screen_form", "screen_result", "dialog_key_backup")) {
             assertTrue("layout $name.xml missing", File(resDir, "layout/$name.xml").isFile)
         }
     }

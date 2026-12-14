@@ -26,6 +26,7 @@ import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -212,7 +213,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // Stale-list fix: re-query off-main on every return to Home, preserving query.
-        if (currentScreen == R.layout.screen_sources) refreshHomeApps()
+        if (homeRefreshActive(currentScreen)) refreshHomeApps()
     }
 
     override fun onDestroy() {
@@ -250,7 +251,7 @@ class MainActivity : AppCompatActivity() {
     private fun keysDir(): File = File(applicationContext.filesDir, "keys")
 
     private fun screenFor(state: CloneState): Int = when (state) {
-        is CloneState.Idle -> R.layout.screen_sources
+        is CloneState.Idle -> homeScreenLayout(vm.homeScreen)
         is CloneState.SourceReady, is CloneState.FormConfirmed, is CloneState.Running -> R.layout.screen_form
         is CloneState.InstallPending, is CloneState.Done, is CloneState.Failed -> R.layout.screen_result
     }
@@ -277,6 +278,7 @@ class MainActivity : AppCompatActivity() {
             wire(screen)
         }
         when (screen) {
+            R.layout.screen_home -> renderLanding()
             R.layout.screen_sources -> Unit
             R.layout.screen_form -> renderForm(state)
             R.layout.screen_history -> renderHistory(state)
@@ -319,6 +321,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (screen != R.layout.screen_sources) homeSearchView = null
         when (screen) {
+            R.layout.screen_home -> wireLanding()
             R.layout.screen_sources -> wireHome()
             R.layout.screen_form -> {
                 findViewById<Button>(R.id.btn_confirm).setOnClickListener { confirmForm() }
@@ -710,14 +713,13 @@ class MainActivity : AppCompatActivity() {
         is CloneArtifact.ApksArchive -> getString(R.string.apks_line, artifact.file.path, artifact.members.size)
     }
 
-    private fun wireHome() {
-        val toolbar = findViewById<MaterialToolbar>(R.id.toolbar_sources)
+    /** v1.6 Task 2 (D11): toolbar menu inflated in code; screen_home.xml carries no app:menu. */
+    private fun bindHomeMenu(toolbar: MaterialToolbar) {
         toolbar.inflateMenu(R.menu.menu_home)
         toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.action_history -> {
-                    vm.showHistory = true
-                    vm.loadHistory()
+                    openHistory()
                     true
                 }
                 R.id.action_key_backup -> {
@@ -732,6 +734,44 @@ class MainActivity : AppCompatActivity() {
                 else -> false
             }
         }
+    }
+
+    /** One history entry path for the menu, the landing button, and recent strip rows. */
+    private fun openHistory() {
+        vm.showHistory = true
+        vm.loadHistory()
+    }
+
+    /** D4: landing recent strip = up to three inflated row_recent bindings from loaded rows. */
+    private fun renderLanding() {
+        val strip = findViewById<LinearLayout>(R.id.strip_recent)
+        strip.removeAllViews()
+        strip.visibility = recentStripVisibility(vm.recentEntries)
+        for (row in vm.recentEntries.take(CloneViewModel.RECENT_ENTRY_CAP)) {
+            val item = layoutInflater.inflate(R.layout.row_recent, strip, false)
+            val label = row.displayLabel +
+                (row.sourceVersionCode?.let { getString(R.string.history_subtitle_version, it) } ?: "")
+            item.findViewById<TextView>(R.id.txt_recent_label).text = label
+            item.findViewById<TextView>(R.id.txt_recent_status).text = historyStatusText(this, row.status)
+            val pm = packageManager
+            item.findViewById<ImageView>(R.id.img_recent_icon).setImageDrawable(
+                runCatching { pm.getApplicationIcon(row.entry.originalPackage) }
+                    .getOrElse { pm.defaultActivityIcon },
+            )
+            item.setOnClickListener { openHistory() }
+            strip.addView(item)
+        }
+    }
+
+    private fun wireLanding() {
+        bindHomeMenu(findViewById<MaterialToolbar>(R.id.toolbar_home))
+        findViewById<Button>(R.id.btn_clone_app).setOnClickListener { vm.homeScreen = HomeScreen.PICKER }
+        findViewById<Button>(R.id.btn_clone_file).setOnClickListener { vm.pickApkFile() }
+        findViewById<Button>(R.id.btn_open_history).setOnClickListener { openHistory() }
+    }
+
+    private fun wireHome() {
+        bindHomeMenu(findViewById<MaterialToolbar>(R.id.toolbar_sources))
         val searchBar = findViewById<SearchBar>(R.id.search_bar_home)
         val searchView = findViewById<SearchView>(R.id.search_view_home)
         homeSearchView = searchView
@@ -799,7 +839,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshHomeApps() {
         lifecycleScope.launch {
             val entries = withContext(vm.ioDispatcher) { vm.launchablePackages() }
-            if (currentScreen != R.layout.screen_sources) return@launch
+            if (!homeRefreshActive(currentScreen)) return@launch
             val refreshed = refreshedHomeModel(homeModel, entries)
             homeModel = refreshed
             homeLoaded = true
@@ -947,6 +987,20 @@ internal fun requestRoute(code: Int): RequestRoute = when (code) {
     MainActivity.reinstallRequestCode -> RequestRoute.ReinstallConfirm
     else -> RequestRoute.Unknown
 }
+
+/** v1.6 Task 2: Idle home layout; PICKER stays on the sources screen until Task 3. */
+internal fun homeScreenLayout(homeScreen: HomeScreen): Int = when (homeScreen) {
+    HomeScreen.LANDING -> R.layout.screen_home
+    HomeScreen.PICKER -> R.layout.screen_sources
+}
+
+/** v1.6 Task 2: both home screens refresh on resume until the picker replaces sources. */
+internal fun homeRefreshActive(screen: Int): Boolean =
+    screen == R.layout.screen_home || screen == R.layout.screen_sources
+
+/** v1.6 Task 2 (D4): recent strip is hidden when the loaded history list is empty. */
+internal fun recentStripVisibility(rows: List<HistoryRowModel>): Int =
+    if (rows.isEmpty()) View.GONE else View.VISIBLE
 
 /** Task 9: home source mode chosen by the chip group. */
 internal enum class HomeMode { Apps, Files }
