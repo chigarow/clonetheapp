@@ -15,13 +15,16 @@ import com.clonetheapp.adapters.InstalledAppsAdapter
 import com.clonetheapp.adapters.InstalledPackageFacts
 import com.clonetheapp.adapters.KEY_BACKUP_FILE_NAME
 import com.clonetheapp.adapters.KeyBackupManager
+import android.content.IntentSender
 import com.clonetheapp.adapters.OutputStore
+import com.clonetheapp.adapters.ReinstallExtractor
 import com.clonetheapp.adapters.SafAdapter
 import com.clonetheapp.adapters.UnavailableKeyBackupManager
 import com.clonetheapp.adapters.artifactInstallFacts
 import com.clonetheapp.adapters.sanitizeStatusMessage
 import com.clonetheapp.core.container.ApkSource
 import com.clonetheapp.core.container.CloneArtifact
+import com.clonetheapp.core.container.MemberInspector
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
 import com.clonetheapp.core.pipeline.CloneSpec
@@ -47,6 +50,14 @@ import kotlinx.coroutines.withContext
  * carrier: after recreation the binding is still here and drives the run.
  */
 data class CloneSourceBinding(val file: File?, val installedPackage: String?)
+
+/** One-shot notices for a history-screen reinstall episode. */
+sealed interface HistoryNotice {
+    data class Unavailable(val entry: HistoryEntry) : HistoryNotice
+    data object ReinstallStarted : HistoryNotice
+    data class UserAction(val sender: IntentSender?) : HistoryNotice
+    data class ReinstallFailed(val code: ErrorCode?) : HistoryNotice
+}
 
 /**
  * Thin plain state-holder between the XML screens and the domain machine; the
@@ -83,6 +94,12 @@ class CloneViewModel(
      * compiling (and key backup inert) when no manager is injected.
      */
     private var keyBackupManager: KeyBackupManager = UnavailableKeyBackupManager,
+    /** Reinstall identity probe: the base member's package, or null when unreadable. */
+    private val inspectBasePackage: (List<File>) -> String? = { members ->
+        runCatching {
+            members.asSequence().map { MemberInspector().inspect(it) }.firstOrNull { it.splitName == null }?.packageName
+        }.getOrNull()
+    },
 ) {
     /** Invoked after every machine transition; the Activity re-renders. */
     var onUpdate: (() -> Unit)? = null
@@ -155,6 +172,43 @@ class CloneViewModel(
      */
     var installActionConsumed: Boolean = false
         private set
+
+    /** A not-yet-delivered user-action notice; cleared by delivery (the setter flush). */
+    private var retainedUserAction: HistoryNotice.UserAction? = null
+
+    /**
+     * History-screen notice sink. The setter flushes a retained user action
+     * immediately; delivery clears the retention, so each assignment delivers
+     * at most once.
+     */
+    var onHistoryMessage: ((HistoryNotice) -> Unit)? = null
+        set(value) {
+            field = value
+            val retained = retainedUserAction
+            if (retained != null && value != null) {
+                retainedUserAction = null
+                value(retained)
+            }
+        }
+
+    /** Reinstall episode bookkeeping, main-confined like the machine fields. */
+    var reinstallInFlight: Boolean = false
+        private set
+
+    var inFlightPackage: String? = null
+        private set
+
+    var inFlightWorkDir: File? = null
+        private set
+
+    var pendingReinstallSender: IntentSender? = null
+        private set
+
+    /** Launch bookkeeping only (mirrors [installActionConsumed]); never the flush key. */
+    var reinstallSenderConsumed: Boolean = false
+        private set
+
+    val reinstallActive: Boolean get() = reinstallInFlight
 
     /** A2: the source the next/queued run reads; owned here so recreation cannot lose it. */
     private var sourceBinding: CloneSourceBinding? = null
@@ -533,7 +587,7 @@ class CloneViewModel(
         updateRunArmed = false
         runJob?.cancel()
         runGeneration += 1 // invalidate any emissions from the cancelled run
-        installGeneration += 1
+        abortReinstallEpisode(installGeneration)
         installActionConsumed = false
         // T12 wiring: a cancelled episode abandons the in-flight install session.
         installAdapter.cancelActiveSession()
@@ -547,6 +601,8 @@ class CloneViewModel(
      */
     fun dispose() {
         disposed = true
+        abortReinstallEpisode(installGeneration)
+        onHistoryMessage = null
         // Task 7: a genuine finish must not leave a passphrase copy behind.
         pendingKeyBackupPassphrase?.fill('\u0000')
         pendingKeyBackupPassphrase = null
@@ -555,7 +611,6 @@ class CloneViewModel(
         pendingKeyBackupIsImport = false
         keyBackupBusy = false
         runGeneration += 1
-        installGeneration += 1
         runJob?.cancel()
         installAdapter.cancelActiveSession()
         releaseDurable()
@@ -650,6 +705,163 @@ class CloneViewModel(
      * adapter's status callback (T12) via InstallCompleted(code).
      */
     fun installActionCompleted() = dispatch(CloneEvent.InstallCompleted())
+
+    /** A4 mirror: render launched the pending reinstall sender; never relaunch it. */
+    fun markReinstallSenderConsumed() {
+        reinstallSenderConsumed = true
+    }
+
+    /**
+     * R6: the sender launch threw. The episode aborts (the abort owns the bump),
+     * Update buttons re-enable through onUpdate, and the typed failure posts.
+     */
+    fun reinstallUserActionLaunchFailed() {
+        if (!reinstallInFlight) return
+        abortReinstallEpisode(installGeneration)
+        onUpdate?.invoke()
+        postHistoryNotice(HistoryNotice.ReinstallFailed(ErrorCode.INSTALL_SESSION_FAILED))
+    }
+
+    private fun postHistoryNotice(notice: HistoryNotice) {
+        if (notice is HistoryNotice.UserAction) {
+            retainedUserAction = notice
+            val callback = onHistoryMessage
+            if (callback != null) {
+                retainedUserAction = null
+                callback(notice)
+            }
+        } else {
+            onHistoryMessage?.invoke(notice)
+        }
+    }
+
+    /** The ONE reinstall teardown: a stale generation never touches a newer episode. */
+    private fun abortReinstallEpisode(gen: Long) {
+        if (gen != installGeneration) return // stale: never touch a newer episode
+        installGeneration += 1 // the abort OWNS the bump
+        if (!reinstallInFlight) return
+        reinstallInFlight = false
+        inFlightPackage = null
+        pendingReinstallSender = null
+        reinstallSenderConsumed = false
+        retainedUserAction = null
+        installAdapter.cancelActiveSession() // canceled episode delivers no outcome
+        val dir = inFlightWorkDir
+        inFlightWorkDir = null
+        deleteReinstallWorkDir(dir)
+    }
+
+    /** Scratch deletion never rides the VM scope: dispose() cancels it. */
+    private fun deleteReinstallWorkDir(dir: File?) {
+        val target = dir ?: return
+        historyScope.launch(ioDispatcher) { target.deleteRecursively() }
+    }
+
+    /**
+     * Full reinstall of a stored clone artifact, bypassing the clone state
+     * machine through the same tokened adapter call install() uses. Generation
+     * stamps are rechecked after every IO hop; captured vals ride the hops,
+     * never the mutable bookkeeping fields.
+     */
+    fun reinstall(entry: HistoryEntry) {
+        if (reinstallInFlight) return
+        val file = output.storedArtifact(entry.artifactFile ?: "")
+        if (file == null) {
+            postHistoryNotice(HistoryNotice.Unavailable(entry))
+            return
+        }
+        val root = scratchRoot
+        if (root == null) {
+            postHistoryNotice(HistoryNotice.Unavailable(entry))
+            return
+        }
+        val gen = ++installGeneration // the only direct bump in the reinstall path
+        val episodeEntry = entry
+        val episodeFile = file
+        val episodeWorkDir = File(root, "pipeline-members-reinstall-${java.util.UUID.randomUUID()}").also { it.mkdirs() }
+        val singleApk = episodeFile.name.endsWith(".apk") && !episodeFile.name.endsWith(".apks")
+        inFlightPackage = episodeEntry.clonePackage
+        inFlightWorkDir = episodeWorkDir
+        pendingReinstallSender = null
+        reinstallSenderConsumed = false
+        retainedUserAction = null
+        reinstallInFlight = true
+        postHistoryNotice(HistoryNotice.ReinstallStarted)
+        onUpdate?.invoke() // so the Update-button guard rebinds
+        scope.launch(ioDispatcher) {
+            val resolved: List<File>? = if (singleApk) {
+                listOf(episodeFile)
+            } else {
+                ReinstallExtractor.members(episodeFile, episodeWorkDir)
+            }
+            val inspected = if (resolved.isNullOrEmpty()) null else runCatching { inspectBasePackage(resolved) }.getOrNull()
+            if (resolved.isNullOrEmpty() || inspected != episodeEntry.clonePackage) {
+                scope.launch {
+                    if (disposed || installGeneration != gen) return@launch
+                    abortReinstallEpisode(gen)
+                    postHistoryNotice(HistoryNotice.Unavailable(episodeEntry))
+                    onUpdate?.invoke()
+                }
+                return@launch
+            }
+            val members = resolved.orEmpty()
+            scope.launch {
+                if (disposed || installGeneration != gen) return@launch
+                if (state !is CloneState.Idle) {
+                    abortReinstallEpisode(gen)
+                    return@launch
+                }
+                scope.launch(ioDispatcher) {
+                    if (installGeneration != gen) return@launch
+                    val intent = if (episodeEntry.clonePackage in installedPackages()) InstallIntent.Update else InstallIntent.FreshInstall
+                    if (installGeneration != gen) return@launch
+                    val reconstructed: CloneArtifact = if (singleApk) {
+                        CloneArtifact.SingleApk(episodeFile)
+                    } else {
+                        CloneArtifact.ApksArchive(episodeFile, members)
+                    }
+                    installAdapter.install(members, episodeEntry.clonePackage, intent, { installGeneration == gen }) { outcome ->
+                        if (installGeneration != gen) return@install // stale reinstall outcome
+                        if (outcome is InstallOutcome.PendingUserAction) {
+                            scope.launch {
+                                if (disposed || installGeneration != gen) return@launch
+                                pendingReinstallSender = outcome.intentSender
+                                reinstallSenderConsumed = false
+                                postHistoryNotice(HistoryNotice.UserAction(outcome.intentSender))
+                            }
+                            return@install
+                        }
+                        val reconciler = InstallReconciler(
+                            packageFacts = { pkg -> installedApps.packageFacts(pkg) },
+                            expectedFacts = { artifactFacts(reconstructed) },
+                        )
+                        scope.launch(ioDispatcher) {
+                            if (installGeneration != gen) return@launch
+                            val reconciled = reconciler.reconcile(episodeEntry.clonePackage, intent, outcome)
+                            scope.launch {
+                                if (disposed || installGeneration != gen) return@launch
+                                val succeeded = reconciled is InstallOutcome.Success
+                                launchHistoryWrite {
+                                    history.markInstall(episodeEntry.clonePackage, if (succeeded) "installed" else "failed")
+                                }
+                                deleteReinstallWorkDir(episodeWorkDir)
+                                reinstallInFlight = false
+                                inFlightPackage = null
+                                inFlightWorkDir = null
+                                pendingReinstallSender = null
+                                reinstallSenderConsumed = false
+                                retainedUserAction = null
+                                loadHistory()
+                                if (!succeeded) {
+                                    postHistoryNotice(HistoryNotice.ReinstallFailed((reconciled as? InstallOutcome.Failed)?.code))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun keep() {
         val toKeep = artifact ?: return

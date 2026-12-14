@@ -32,6 +32,15 @@ sealed interface ExportOutcome {
     data class Failed(val code: ErrorCode) : ExportOutcome
 }
 
+/**
+ * Pure stored-name predicate: a single path segment, never blank, "." or ".."
+ * (java.io.File keeps those as names; exists()/isFile on them would hand back
+ * clonesDir itself or its parent). Leading dots are allowed: artifact names
+ * preserve them.
+ */
+internal fun storedNameUsable(name: String): Boolean =
+    name.isNotBlank() && name == File(name).name && name != "." && name != ".."
+
 /** Storage seam: Keep persists locally, Export goes through SAF. Implemented in Task 12. */
 interface OutputStore {
     /** Persists the artifact for reinstall across process death; returns the stored files. */
@@ -48,6 +57,15 @@ interface OutputStore {
 
     /** Council B3: launches the persisted output-folder pick (first-use affordance). */
     fun chooseFolder() {}
+
+    /** The stored private artifact named [name], or null when unusable/missing. */
+    fun storedArtifact(name: String): File? = null
+
+    /** Deletes the stored artifact named [name]; false when unusable/missing/failed. */
+    fun deleteStoredArtifact(name: String): Boolean = false
+
+    /** Deletes every regular file in the clones dir; returns the count removed. */
+    fun clearStoredArtifacts(): Int = 0
 }
 
 /**
@@ -91,6 +109,35 @@ class AndroidOutputStore(private val activity: Activity) : OutputStore {
         }
         mirrorToTree(stored)
         return listOf(stored)
+    }
+
+    override fun storedArtifact(name: String): File? {
+        if (!storedNameUsable(name)) return null
+        val file = File(clonesDir(), name)
+        return if (file.isFile) file else null
+    }
+
+    override fun deleteStoredArtifact(name: String): Boolean {
+        if (!storedNameUsable(name)) return false
+        val file = File(clonesDir(), name)
+        if (!file.isFile) return false
+        return try {
+            file.delete()
+        } catch (e: IOException) {
+            false
+        }
+    }
+
+    override fun clearStoredArtifacts(): Int {
+        var removed = 0
+        clonesDir().listFiles()?.filter { it.isFile }?.forEach {
+            try {
+                if (it.delete()) removed += 1
+            } catch (_: IOException) {
+                // best-effort clear: one undeletable file never blocks the rest
+            }
+        }
+        return removed
     }
 
     override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) {

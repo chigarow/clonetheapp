@@ -17,6 +17,7 @@ import com.clonetheapp.adapters.InstalledAppsAdapter
 import com.clonetheapp.adapters.KeyBackupManager
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.SafAdapter
+import com.clonetheapp.adapters.storedNameUsable
 import com.clonetheapp.core.container.CloneArtifact
 import com.clonetheapp.core.error.CloneException
 import com.clonetheapp.core.error.ErrorCode
@@ -152,6 +153,8 @@ class CloneViewModelTest {
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         history: HistoryStore = CloneHistoryStore(File.createTempFile("clone-history", ".json")),
         keyBackupManager: KeyBackupManager = FakeKeyBackupManager(),
+        scratchRoot: File = java.nio.file.Files.createTempDirectory("reinstall-scratch").toFile(),
+        inspectBasePackage: (List<File>) -> String? = { "com.foo2" },
         runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit, (PipelineEvent) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
         machine = machine,
@@ -164,8 +167,10 @@ class CloneViewModelTest {
         scope = CoroutineScope(Dispatchers.Unconfined),
         releaseArtifact = releaseArtifact,
         artifactFacts = artifactFacts,
+        scratchRoot = scratchRoot,
         history = history,
         keyBackupManager = keyBackupManager,
+        inspectBasePackage = inspectBasePackage,
     )
 
     /** Setup shorthand for the helper VMs: issue a pick and deliver it inline. */
@@ -1390,10 +1395,87 @@ class CloneViewModelTest {
     private class CapturingInstall(private val outcome: InstallOutcome = InstallOutcome.Success()) : InstallAdapter {
         var claims = 0
         var seenIntent: InstallIntent? = null
+        var seenMembers: List<File>? = null
+        var seenPackage: String? = null
         override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
             claims += 1
             seenIntent = intent
+            seenMembers = members
+            seenPackage = clonePackage
             onResult(outcome)
+        }
+    }
+
+    /** Deferring fake: captures the tokened call; the test releases each outcome. */
+    private class HoldingInstall : InstallAdapter {
+        var claims = 0
+        var cancelCount = 0
+        var seenMembers: List<File>? = null
+        var seenPackage: String? = null
+        var seenIntent: InstallIntent? = null
+        var seenPredicate: (() -> Boolean)? = null
+        private var callback: ((InstallOutcome) -> Unit)? = null
+
+        override fun install(members: List<File>, clonePackage: String, intent: InstallIntent, onResult: (InstallOutcome) -> Unit) {
+            install(members, clonePackage, intent, { true }, onResult)
+        }
+
+        override fun install(
+            members: List<File>,
+            clonePackage: String,
+            intent: InstallIntent,
+            isEpisodeCurrent: () -> Boolean,
+            onResult: (InstallOutcome) -> Unit,
+        ) {
+            claims += 1
+            seenMembers = members
+            seenPackage = clonePackage
+            seenIntent = intent
+            seenPredicate = isEpisodeCurrent
+            callback = onResult
+        }
+
+        override fun cancelActiveSession() {
+            cancelCount += 1
+        }
+
+        fun release(outcome: InstallOutcome) {
+            callback?.invoke(outcome)
+        }
+    }
+
+    /** Temp-dir store implementing the stored-artifact seam via the real predicate. */
+    private class FakeStoredOutput(private val dir: File) : OutputStore {
+        override fun keep(artifact: CloneArtifact): List<File> = listOf(
+            when (artifact) {
+                is CloneArtifact.SingleApk -> artifact.file
+                is CloneArtifact.ApksArchive -> artifact.file
+            },
+        )
+
+        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
+
+        override fun storedArtifact(name: String): File? {
+            if (!storedNameUsable(name)) return null
+            val file = File(dir, name)
+            return if (file.isFile) file else null
+        }
+
+        override fun deleteStoredArtifact(name: String): Boolean {
+            if (!storedNameUsable(name)) return false
+            val file = File(dir, name)
+            if (!file.isFile) return false
+            return try {
+                file.delete()
+            } catch (e: java.io.IOException) {
+                false
+            }
+        }
+
+        override fun clearStoredArtifacts(): Int {
+            var removed = 0
+            dir.listFiles()?.filter { it.isFile }?.forEach { if (it.delete()) removed += 1 }
+            return removed
         }
     }
 
@@ -2014,11 +2096,15 @@ class CloneViewModelTest {
         private val afterClear: List<HistoryEntry> = emptyList(),
     ) : HistoryStore {
         @Volatile var clears = 0
+        val marks = java.util.Collections.synchronizedList(mutableListOf<String>())
         override fun list(): List<HistoryEntry> = entries
         override fun upsert(e: HistoryEntry) {
             entries = entries.filterNot { it.clonePackage == e.clonePackage } + e
         }
-        override fun markInstall(clonePackage: String, status: String) = Unit
+        override fun markInstall(clonePackage: String, status: String) {
+            marks += "$clonePackage=$status"
+            entries = entries.map { if (it.clonePackage == clonePackage) it.copy(lastInstall = status) else it }
+        }
         override fun remove(clonePackage: String) {
             entries = entries.filterNot { it.clonePackage == clonePackage }
         }
@@ -2471,6 +2557,403 @@ class CloneViewModelTest {
         val steps = states.filterIsInstance<CloneState.Running>().distinct()
         assertEquals(listOf(10, 55, 80, 85), steps.map { it.progressPct })
         assertEquals(listOf("OPEN", "PATCH", "CHECK", "KEYS"), steps.map { it.stage })
+    }
+
+    // --- Reinstall from stored private artifacts ---
+
+    private fun reinstallEntry(clone: String = "com.foo2", artifactFile: String?) = HistoryEntry(
+        clonePackage = clone,
+        originalPackage = "com.foo",
+        originalLabel = "Photos",
+        labelLiteral = "Photos 2",
+        keepOriginalLabel = false,
+        sourceKind = "installed",
+        sourceVersionCode = 7L,
+        createdAtMs = 1L,
+        updatedAtMs = 1L,
+        lastInstall = "none",
+        artifactFile = artifactFile,
+    )
+
+    private fun reinstallWorkDirs(scratch: File): List<File> =
+        scratch.listFiles()?.filter { it.name.startsWith("pipeline-members-reinstall-") }.orEmpty()
+
+    private fun fakeStoreDir(): File = java.nio.file.Files.createTempDirectory("stored-clones").toFile()
+
+    @Test fun `reinstall with a null artifactFile shows the unavailable notice and never installs`() {
+        val install = CapturingInstall()
+        val vm = vm(install = install, output = FakeStoredOutput(fakeStoreDir()))
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        val entry = reinstallEntry(artifactFile = null)
+
+        vm.reinstall(entry)
+
+        assertEquals(listOf(HistoryNotice.Unavailable(entry)), notices)
+        assertEquals(0, install.claims)
+        assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `reinstall with a missing stored file shows the unavailable notice and never installs`() {
+        val install = CapturingInstall()
+        val vm = vm(install = install, output = FakeStoredOutput(fakeStoreDir()))
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        val entry = reinstallEntry(artifactFile = "missing.apk")
+
+        vm.reinstall(entry)
+
+        assertEquals(listOf(HistoryNotice.Unavailable(entry)), notices)
+        assertEquals(0, install.claims)
+        assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `reinstall with an unsafe artifact filename shows the unavailable notice`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir.parentFile, "evil.apk").writeBytes(byteArrayOf(1))
+        val install = CapturingInstall()
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir))
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        val entry = reinstallEntry(artifactFile = "../evil.apk")
+
+        vm.reinstall(entry)
+
+        assertEquals(listOf(HistoryNotice.Unavailable(entry)), notices)
+        assertEquals(0, install.claims)
+        assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `reinstalling a stored single apk streams that file to the installer`() {
+        val storeDir = fakeStoreDir()
+        val stored = File(storeDir, "clone.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val install = CapturingInstall()
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir), installed = installed)
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+
+        vm.reinstall(reinstallEntry(artifactFile = "clone.apk"))
+
+        assertEquals(1, install.claims)
+        assertEquals(listOf(stored), install.seenMembers)
+        assertEquals("com.foo2", install.seenPackage)
+        assertTrue(notices.any { it == HistoryNotice.ReinstallStarted })
+        assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `reinstalling a stored archive extracts members and installs them`() {
+        val storeDir = fakeStoreDir()
+        val archive = File(storeDir, "clone.apks")
+        java.util.zip.ZipOutputStream(archive.outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("base.apk"))
+            zip.write(byteArrayOf(1))
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("split.apk"))
+            zip.write(byteArrayOf(2))
+            zip.closeEntry()
+        }
+        val install = CapturingInstall()
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir), installed = installed)
+        vm.onHistoryMessage = {}
+
+        vm.reinstall(reinstallEntry(artifactFile = "clone.apks"))
+
+        assertEquals(1, install.claims)
+        assertEquals(2, install.seenMembers?.size)
+        assertTrue(install.seenMembers!![0].name.endsWith("base.apk"))
+        assertTrue(install.seenMembers!![1].name.endsWith("split.apk"))
+        assertEquals("com.foo2", install.seenPackage)
+        assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `a package mismatch resolves to the unavailable notice, tears down, and a later valid tap still installs`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val scratch = java.nio.file.Files.createTempDirectory("reinstall-mismatch").toFile()
+        var probe = "com.other"
+        val install = CapturingInstall()
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val vm = vm(
+            install = install,
+            output = FakeStoredOutput(storeDir),
+            installed = installed,
+            scratchRoot = scratch,
+            inspectBasePackage = { probe },
+        )
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        var updates = 0
+        vm.onUpdate = { updates++ }
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+
+        vm.reinstall(entry)
+
+        assertTrue(notices.any { it == HistoryNotice.Unavailable(entry) })
+        assertEquals(0, install.claims)
+        assertFalse("the mismatch must clear the in-flight flag", vm.reinstallActive)
+        assertTrue("the mismatch teardown must fire onUpdate", updates > 0)
+        assertTrue("the mismatch work dir must be deleted", reinstallWorkDirs(scratch).isEmpty())
+
+        probe = "com.foo2"
+        vm.reinstall(entry)
+
+        assertEquals("a later valid tap still installs", 1, install.claims)
+        assertEquals("com.foo2", install.seenPackage)
+    }
+
+    @Test fun `a successful reinstall marks installed and refreshes the row to Up to date`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val history = ListingHistory(listOf(entry))
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val vm = vm(install = CapturingInstall(), output = FakeStoredOutput(storeDir), installed = installed, history = history)
+        vm.onHistoryMessage = {}
+
+        vm.reinstall(entry)
+
+        assertTrue("markInstall must record installed: ${history.marks}", "com.foo2=installed" in history.marks)
+        awaitTrue(2_000) { vm.historyRows.singleOrNull()?.status == HistoryStatus.UpToDate }
+    }
+
+    @Test fun `an aborted reinstall marks failed and keeps the row not installed`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val history = ListingHistory(listOf(entry))
+        val installed = MutableInstalled(mutableSetOf("com.foo"))
+        val install = CapturingInstall(InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED))
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir), installed = installed, history = history)
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+
+        vm.reinstall(entry)
+
+        assertTrue("markInstall must record failed: ${history.marks}", "com.foo2=failed" in history.marks)
+        assertTrue(
+            "the failure notice must carry the code: $notices",
+            notices.any { it == HistoryNotice.ReinstallFailed(ErrorCode.INSTALL_SESSION_FAILED) },
+        )
+        awaitTrue(2_000) { vm.historyRows.singleOrNull()?.status == HistoryStatus.NotInstalled }
+    }
+
+    @Test fun `a user-action outcome retains the sender and defers the status write`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val scratch = java.nio.file.Files.createTempDirectory("reinstall-pending").toFile()
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val history = ListingHistory(listOf(entry))
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val install = HoldingInstall()
+        val vm = vm(
+            install = install,
+            output = FakeStoredOutput(storeDir),
+            installed = installed,
+            history = history,
+            scratchRoot = scratch,
+        )
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+
+        vm.reinstall(entry)
+        install.release(InstallOutcome.PendingUserAction(null))
+
+        assertTrue(vm.reinstallActive)
+        assertEquals(null, vm.pendingReinstallSender)
+        assertTrue("the user action notice must post: $notices", notices.any { it is HistoryNotice.UserAction })
+        assertTrue("no status write may land yet: ${history.marks}", history.marks.isEmpty())
+        assertTrue("no failure notice may land yet", notices.none { it is HistoryNotice.ReinstallFailed })
+        assertEquals("the work dir stays for the pending sender", 1, reinstallWorkDirs(scratch).size)
+
+        install.release(InstallOutcome.Success())
+
+        assertTrue("the terminal success writes installed", "com.foo2=installed" in history.marks)
+        assertFalse(vm.reinstallActive)
+        assertTrue("the work dir is deleted at the terminal", reinstallWorkDirs(scratch).isEmpty())
+    }
+
+    @Test fun `a stale reinstall outcome after a new run is dropped and torn down`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val scratch = java.nio.file.Files.createTempDirectory("reinstall-stale").toFile()
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val history = ListingHistory(listOf(entry))
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val install = HoldingInstall()
+        val vm = vm(
+            install = install,
+            output = FakeStoredOutput(storeDir),
+            installed = installed,
+            history = history,
+            scratchRoot = scratch,
+        )
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+
+        vm.reinstall(entry)
+        assertEquals(1, reinstallWorkDirs(scratch).size)
+        vm.cancel()
+        assertFalse(vm.reinstallActive)
+        awaitTrue(2_000) { reinstallWorkDirs(scratch).isEmpty() }
+        val noticesAfterCancel = notices.toList()
+
+        install.release(InstallOutcome.Success())
+
+        assertTrue("a stale outcome writes nothing: ${history.marks}", history.marks.isEmpty())
+        assertEquals("a stale outcome posts nothing new", noticesAfterCancel, notices)
+        assertFalse(vm.reinstallActive)
+        assertTrue(reinstallWorkDirs(scratch).isEmpty())
+    }
+
+    @Test fun `a reported failure that actually installed marks installed`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val history = ListingHistory(listOf(entry))
+        val installed = MutableInstalled(mutableSetOf("com.foo"))
+        val install = HoldingInstall()
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir), installed = installed, history = history)
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+
+        vm.reinstall(entry)
+        assertEquals(InstallIntent.FreshInstall, install.seenIntent)
+        installed.packages += "com.foo2" // the platform DID install it
+        install.release(InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED))
+
+        assertTrue("the reconciler upgrades to installed: ${history.marks}", "com.foo2=installed" in history.marks)
+        assertTrue("no failure notice for a reconciled success", notices.none { it is HistoryNotice.ReinstallFailed })
+        assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `a not-yet-delivered retained user-action is delivered once, on the first assignment`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val history = ListingHistory(listOf(entry))
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val install = HoldingInstall()
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir), installed = installed, history = history)
+        // No callback assigned yet: the pending notice must be retained.
+
+        vm.reinstall(entry)
+        install.release(InstallOutcome.PendingUserAction(null))
+        assertFalse(vm.reinstallSenderConsumed)
+
+        val first = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { first += it } // deliberately never calls markReinstallSenderConsumed
+
+        assertEquals(listOf(HistoryNotice.UserAction(null)), first.filterIsInstance<HistoryNotice.UserAction>())
+        assertFalse("delivery must not be keyed on the consumed bookkeeping flag", vm.reinstallSenderConsumed)
+
+        val second = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { second += it }
+
+        assertTrue("delivery cleared the retention: no second delivery", second.isEmpty())
+        assertEquals(1, first.filterIsInstance<HistoryNotice.UserAction>().size)
+
+        install.release(InstallOutcome.Success())
+        assertTrue("com.foo2=installed" in history.marks)
+    }
+
+    @Test fun `storedNameUsable admits a dot-leading artifact name and rejects blank, traversal, and dot segments`() {
+        assertTrue(storedNameUsable(".hidden.apk"))
+        assertFalse(storedNameUsable(""))
+        assertFalse(storedNameUsable("  "))
+        assertFalse(storedNameUsable("../evil.apk"))
+        assertFalse(storedNameUsable("sub/dir.apk"))
+        assertFalse(storedNameUsable("."))
+        assertFalse(storedNameUsable(".."))
+
+        val storeDir = fakeStoreDir()
+        val parentEvil = File(storeDir.parentFile, "evil.apk").apply { writeBytes(byteArrayOf(9)) }
+        val store = FakeStoredOutput(storeDir)
+        assertFalse(store.deleteStoredArtifact("../evil.apk"))
+        assertTrue("the parent dir file must be untouched", parentEvil.isFile)
+
+        val hidden = File(storeDir, ".hidden.apk").apply { writeBytes(byteArrayOf(1)) }
+        assertEquals(hidden, store.storedArtifact(".hidden.apk"))
+        assertNull(store.storedArtifact(".."))
+    }
+
+    @Test fun `reinstallUserActionLaunchFailed aborts the episode and posts the failure notice`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val scratch = java.nio.file.Files.createTempDirectory("reinstall-launchfail").toFile()
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val install = HoldingInstall()
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir), installed = installed, scratchRoot = scratch)
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        var updates = 0
+        vm.onUpdate = { updates++ }
+
+        vm.reinstall(entry)
+        install.release(InstallOutcome.PendingUserAction(null))
+        vm.markReinstallSenderConsumed()
+        assertTrue(vm.reinstallSenderConsumed)
+        assertEquals(1, reinstallWorkDirs(scratch).size)
+        val updatesBefore = updates
+
+        vm.reinstallUserActionLaunchFailed()
+
+        assertFalse(vm.reinstallActive)
+        assertEquals(null, vm.pendingReinstallSender)
+        assertFalse(vm.reinstallSenderConsumed)
+        assertEquals("the abort must cancel the adapter session", 1, install.cancelCount)
+        assertTrue("onUpdate must fire so Update buttons re-enable", updates > updatesBefore)
+        assertEquals(HistoryNotice.ReinstallFailed(ErrorCode.INSTALL_SESSION_FAILED), notices.last())
+        awaitTrue(2_000) { reinstallWorkDirs(scratch).isEmpty() }
+    }
+
+    @Test fun `dispose tears the episode down`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val scratch = java.nio.file.Files.createTempDirectory("reinstall-dispose").toFile()
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val install = HoldingInstall()
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir), installed = installed, scratchRoot = scratch)
+        vm.onHistoryMessage = {}
+
+        vm.reinstall(entry)
+        install.release(InstallOutcome.PendingUserAction(null))
+        vm.markReinstallSenderConsumed()
+        assertTrue(vm.reinstallActive)
+        assertEquals(1, reinstallWorkDirs(scratch).size)
+
+        vm.dispose()
+
+        assertFalse(vm.reinstallActive)
+        assertEquals(null, vm.pendingReinstallSender)
+        awaitTrue(2_000) { reinstallWorkDirs(scratch).isEmpty() }
+    }
+
+    @Test fun `a second reinstall tap while one is in flight is ignored`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val install = HoldingInstall()
+        val vm = vm(install = install, output = FakeStoredOutput(storeDir), installed = installed)
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        var updates = 0
+        vm.onUpdate = { updates++ }
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+
+        vm.reinstall(entry)
+        assertEquals("the claim fires onUpdate exactly once", 1, updates)
+        vm.reinstall(entry)
+
+        assertEquals("the adapter is invoked exactly once", 1, install.claims)
+        assertEquals("the ignored tap fires no render", 1, updates)
+        assertEquals(1, notices.count { it == HistoryNotice.ReinstallStarted })
+
+        install.release(InstallOutcome.Success())
+        assertFalse(vm.reinstallActive)
     }
 
     private fun CloneArtifact.outermost(): File = when (this) {
