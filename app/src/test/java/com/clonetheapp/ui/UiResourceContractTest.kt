@@ -112,7 +112,7 @@ class UiResourceContractTest {
         }
         assertTrue(colors.contains("""<color name="surface">#151B23</color>"""))
         for (attribute in listOf("android:windowLightStatusBar", "android:windowLightNavigationBar")) {
-            assertTrue(theme.contains("""<item name="$attribute">false</item>"""))
+            assertTrue(theme.contains(Regex("""<item name="$attribute"(?:\s[^>]*)?>false</item>""")))
         }
         for (attribute in listOf("android:statusBarColor", "android:navigationBarColor")) {
             assertTrue(theme.contains("""<item name="$attribute">@color/background</item>"""))
@@ -125,7 +125,7 @@ class UiResourceContractTest {
             .find(theme)?.groupValues?.get(1) ?: error("Missing style $name")
         fun maps(styleName: String, attribute: String, value: String) {
             assertTrue("$styleName must map $attribute to $value",
-                style(styleName).contains("""<item name="$attribute">$value</item>"""))
+                style(styleName).contains(Regex("""<item name="$attribute"(?:\s[^>]*)?>${Regex.escape(value)}</item>""")))
         }
         maps("AppTheme", "android:textColorPrimary", "@color/on_surface")
         maps("AppTheme", "android:textColorSecondary", "@color/on_surface_variant")
