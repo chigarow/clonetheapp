@@ -6,6 +6,17 @@
 
 <p align="center"><strong>Clone Android apps on-device, fully offline.</strong></p>
 
+## Screenshots
+
+| | | |
+|---|---|---|
+| ![App picker](screenshots/app-picker.png) <br>App picker | ![App picker, landscape, 200% font](screenshots/app-picker-landscape-font200.png) <br>App picker, landscape, 200% font | ![Clone form](screenshots/form.png) <br>Clone form |
+| ![Clone form, 200% font](screenshots/form-font200.png) <br>Clone form, 200% font | ![Cloning in progress](screenshots/form-running.png) <br>Cloning in progress | ![Cloning in progress, landscape](screenshots/form-running-landscape.png) <br>Cloning in progress, landscape |
+| ![Sources](screenshots/sources.png) <br>Sources | ![Sources, 200% font](screenshots/sources-font200.png) <br>Sources, 200% font | ![Clone history](screenshots/history.png) <br>Clone history |
+| ![History, empty state](screenshots/history-empty.png) <br>History, empty state | ![History, 200% font](screenshots/history-font200.png) <br>History, 200% font | ![Key backup](screenshots/key-backup.png) <br>Key backup |
+| ![Key backup export](screenshots/key-backup-export.png) <br>Key backup export | ![Picker, no match](screenshots/picker-no-match.png) <br>Picker, no match | ![Result, success](screenshots/result-done.png) <br>Result, success |
+| ![Result, failure](screenshots/result-failed.png) <br>Result, failure | ![Result, 200% font](screenshots/result-font200.png) <br>Result, 200% font | ![Installing](screenshots/result-installing.png) <br>Installing |
+
 clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity, rebuilds each member with correct alignment, re-signs everything with a persistent key, and hands you a installable clone under a new package name. No server, no account, no network.
 
 ## Features
@@ -17,7 +28,7 @@ clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity,
 - **Install-ready output**: every member is rebuilt (16 KiB `.so` / 4-byte `resources.arsc` alignment), signed (v2 + v3, plus v1 when needed), and verified before Install, Export or Keep is offered
 - **Re-installable exports**: keep or export clones as flat `.apks` archives that reinstall unchanged (and install in [SAI](https://github.com/Aefyr/SAI))
 - **Lightweight**: Kotlin + coroutines, Material Components `1.14.0` + AppCompat `1.8.0` with their required AndroidX closure, and AOSP `apksig` + `apkzlib` runtime closures only
-- **Dark-only UI** with auto-suggested names (`com.foo` -> `com.foo2`, "Photos 2") and a keep-screen-on progress screen
+- **Dark-only Material 3 UI**: completed M3 token styling (color, type, shapes, spacing), an install-pending spinner and a result status banner, verified at 200% font scale and in landscape; auto-suggested names (`com.foo` -> `com.foo2`, "Photos 2") and a keep-screen-on progress screen
 
 ## How it works
 
@@ -67,6 +78,6 @@ The debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it w
 
 ## Status
 
-v1.1 (in delivery). Feature set: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, launcher-entry label rewriting (cloned apps show the custom name in the launcher, matching App info), clone history screen, one-touch clone updates with live update detection, device gate + delivery evidence.
+v1.3 (in delivery). Feature set: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, launcher-entry label rewriting (cloned apps show the custom name in the launcher, matching App info), clone history screen, one-touch clone updates with live update detection, dark-only Material 3 UI with install-pending spinner and result status banner, hardened key-backup rotation, device gate + delivery evidence.
 
 Not implemented: OBB expansion files, encrypted APKM, `permission-tree` apps, split merging, Play distribution, light theme, history backfill for clones created before v1.1 (older clones appear in history only after their next run), reinstall-from-saved (the unwired `SavedArtifactReinstaller` was removed in the 2026-12-09 bug-fix round; no direct reinstaller path ships, and an install-call-site guard test keeps the token rule checkable).
