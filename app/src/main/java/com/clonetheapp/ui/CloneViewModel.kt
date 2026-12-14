@@ -52,6 +52,9 @@ import kotlinx.coroutines.withContext
  */
 data class CloneSourceBinding(val file: File?, val installedPackage: String?)
 
+/** v1.6 D10: the two home screens; history overlays and closes back to the remembered one. */
+enum class HomeScreen { LANDING, PICKER }
+
 /** One-shot notices for a history-screen reinstall episode. */
 sealed interface HistoryNotice {
     data class Unavailable(val entry: HistoryEntry) : HistoryNotice
@@ -302,7 +305,8 @@ class CloneViewModel(
         output.setOnTreeRevoked { e -> scope.launch { onOutputRevoked?.invoke(e) } }
     }
 
-    fun listInstalled(): List<AppEntry> = installedApps.listInstalled()
+    /** D3: picker listing is launchable apps only (adapter default delegates to listInstalled). */
+    fun launchablePackages(): List<AppEntry> = installedApps.launchablePackages()
 
     /**
      * Pick generations (fix round 3, A3): a queued delivery from an older pick
@@ -453,16 +457,31 @@ class CloneViewModel(
 
     private var showHistoryFlag = false
 
+    /** D10: the homeScreen remembered when history opened; null = fall back to LANDING. */
+    private var historyReturnScreen: HomeScreen? = null
+
+    /** D10: current home screen; starts LANDING per process and survives Idle round trips. */
+    var homeScreen: HomeScreen = HomeScreen.LANDING
+        set(value) {
+            field = value
+            onUpdate?.invoke()
+        }
+
     /** Retained history-screen flag; the setter re-renders (pure VM state, no Activity). */
     var showHistory: Boolean
         get() = showHistoryFlag
         set(value) {
+            if (value) historyReturnScreen = homeScreen
             showHistoryFlag = value
             onUpdate?.invoke()
         }
 
     /** The last completed history load; renderHistory draws ONLY this and never triggers a load. */
     var historyRows: List<HistoryRowModel> = emptyList()
+        private set
+
+    /** D4: up to RECENT_ENTRY_CAP newest rows from the last completed load. */
+    var recentEntries: List<HistoryRowModel> = emptyList()
         private set
 
     /** A load is in flight; the history screen shows a loading label until rows land. */
@@ -500,7 +519,10 @@ class CloneViewModel(
     fun shouldShowHistory(state: CloneState): Boolean = showHistory && state is CloneState.Idle
 
     fun closeHistory() {
-        showHistory = false
+        val restore = historyReturnScreen ?: HomeScreen.LANDING
+        historyReturnScreen = null
+        showHistoryFlag = false
+        homeScreen = restore
     }
 
     /**
@@ -540,6 +562,7 @@ class CloneViewModel(
                     if (disposed || historyLoadGen != gen) return@launch
                     allRowsCache = rows
                     historyRows = filterRows(rows, historyQueryValue, historySortValue)
+                    recentEntries = rows.take(RECENT_ENTRY_CAP)
                     historyLoading = false
                     onUpdate?.invoke()
                 }
@@ -554,6 +577,11 @@ class CloneViewModel(
                 }
             }
         }
+    }
+
+    init {
+        // D4: one load at VM init fills the cold-start recent strip off main.
+        loadHistory()
     }
 
     /**
@@ -1232,6 +1260,9 @@ class CloneViewModel(
     companion object {
         /** F3: the bounded run-log ring size; the oldest line drops first. */
         internal const val RUN_LOG_CAP = 200
+
+        /** D4: cap of the landing recent-clones strip. */
+        internal const val RECENT_ENTRY_CAP = 3
 
         /** F3 UI policy: pipeline stage to progress percent, strictly increasing. */
         internal fun stagePercent(stage: PipelineStage): Int = when (stage) {

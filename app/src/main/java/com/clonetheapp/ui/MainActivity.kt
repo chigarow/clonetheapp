@@ -167,9 +167,10 @@ class MainActivity : AppCompatActivity() {
     /** D1: registered after [historyBack], so it wins while the home search can collapse. */
     private val searchBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            when (homeBackAction(homeSearchView?.isShowing == true, vm.shouldShowHistory(vm.state))) {
+            when (homeBackAction(homeSearchView?.isShowing == true, vm.shouldShowHistory(vm.state), vm.homeScreen)) {
                 HomeBackAction.CollapseSearch -> homeSearchView?.hide()
                 HomeBackAction.HistoryBack -> vm.closeHistory()
+                HomeBackAction.PickerBack -> vm.homeScreen = HomeScreen.LANDING
                 HomeBackAction.Default -> {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -797,7 +798,7 @@ class MainActivity : AppCompatActivity() {
     /** Off-main re-query via the VM io seam; rebuilds the model preserving query + selection. */
     private fun refreshHomeApps() {
         lifecycleScope.launch {
-            val entries = withContext(vm.ioDispatcher) { vm.listInstalled() }
+            val entries = withContext(vm.ioDispatcher) { vm.launchablePackages() }
             if (currentScreen != R.layout.screen_sources) return@launch
             val refreshed = refreshedHomeModel(homeModel, entries)
             homeModel = refreshed
@@ -950,8 +951,8 @@ internal fun requestRoute(code: Int): RequestRoute = when (code) {
 /** Task 9: home source mode chosen by the chip group. */
 internal enum class HomeMode { Apps, Files }
 
-/** Task 9: D1 back priority on Home (collapse the search before history back). */
-internal enum class HomeBackAction { CollapseSearch, HistoryBack, Default }
+/** Task 9 / v1.6: D1 back priority on Home, then picker back to landing. */
+internal enum class HomeBackAction { CollapseSearch, HistoryBack, PickerBack, Default }
 
 internal fun homeMode(chipId: Int): HomeMode =
     if (chipId == R.id.chip_mode_files) HomeMode.Files else HomeMode.Apps
@@ -962,9 +963,10 @@ internal fun searchVisible(mode: HomeMode): Boolean = mode == HomeMode.Apps
 internal fun searchBarVisibility(searchShown: Boolean): Int =
     if (searchShown) View.GONE else View.VISIBLE
 
-internal fun homeBackAction(searchShowing: Boolean, historyShown: Boolean): HomeBackAction = when {
+internal fun homeBackAction(searchShowing: Boolean, historyShown: Boolean, homeScreen: HomeScreen): HomeBackAction = when {
     searchShowing -> HomeBackAction.CollapseSearch
     historyShown -> HomeBackAction.HistoryBack
+    homeScreen == HomeScreen.PICKER -> HomeBackAction.PickerBack
     else -> HomeBackAction.Default
 }
 

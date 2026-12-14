@@ -362,11 +362,27 @@ class MainActivityWiringTest {
     }
 
     @Test
-    fun `D1 back press collapses search before history back`() {
-        assertEquals(HomeBackAction.CollapseSearch, homeBackAction(searchShowing = true, historyShown = true))
-        assertEquals(HomeBackAction.CollapseSearch, homeBackAction(searchShowing = true, historyShown = false))
-        assertEquals(HomeBackAction.HistoryBack, homeBackAction(searchShowing = false, historyShown = true))
-        assertEquals(HomeBackAction.Default, homeBackAction(searchShowing = false, historyShown = false))
+    fun `back press priority is search then history then picker back`() {
+        assertEquals(
+            HomeBackAction.CollapseSearch,
+            homeBackAction(searchShowing = true, historyShown = true, homeScreen = HomeScreen.PICKER),
+        )
+        assertEquals(
+            HomeBackAction.CollapseSearch,
+            homeBackAction(searchShowing = true, historyShown = false, homeScreen = HomeScreen.PICKER),
+        )
+        assertEquals(
+            HomeBackAction.HistoryBack,
+            homeBackAction(searchShowing = false, historyShown = true, homeScreen = HomeScreen.PICKER),
+        )
+        assertEquals(
+            HomeBackAction.PickerBack,
+            homeBackAction(searchShowing = false, historyShown = false, homeScreen = HomeScreen.PICKER),
+        )
+        assertEquals(
+            HomeBackAction.Default,
+            homeBackAction(searchShowing = false, historyShown = false, homeScreen = HomeScreen.LANDING),
+        )
     }
 
     @Test
@@ -404,11 +420,11 @@ class MainActivityWiringTest {
             runPipeline = { _, _, _, _ -> firstRun },
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
-        val before = AppPickerModel(vm.listInstalled()).apply { query = "cof" }
+        val before = AppPickerModel(vm.launchablePackages()).apply { query = "cof" }
         assertEquals(listOf("com.coffee"), before.visible().map { it.packageName })
         // An app installed while backgrounded appears on the next query.
         installed.entries = installed.entries + AppEntry("Coffee filters", "com.coffee.filters", false, "2.0")
-        val refreshed = refreshedHomeModel(before, vm.listInstalled())
+        val refreshed = refreshedHomeModel(before, vm.launchablePackages())
         assertEquals("refresh preserves the current query", "cof", refreshed.query)
         assertEquals(
             "stale-list regression: newly installed match appears on return",

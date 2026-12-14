@@ -20,6 +20,9 @@ data class AppEntry(
 interface InstalledAppsAdapter {
     fun listInstalled(): List<AppEntry>
 
+    /** D3: picker listing = launchable apps only; default keeps existing fakes compiling. */
+    fun launchablePackages(): List<AppEntry> = listInstalled()
+
     /** Copies the app's base + splits into workDir with a post-copy re-stat race check (T12). */
     fun captureInstalled(pkg: String, workDir: File): ApkSource = TODO("capture requires a device context; fakes override when exercised")
 
@@ -119,19 +122,38 @@ class PackageInstalledAppsAdapter(private val context: Context) : InstalledAppsA
     override fun listInstalled(): List<AppEntry> {
         val pm = context.packageManager
         return pm.getInstalledPackages(0)
-            .mapNotNull { info ->
-                val app = info.applicationInfo ?: return@mapNotNull null
-                if (info.packageName == context.packageName) return@mapNotNull null
-                val label = runCatching { pm.getApplicationLabel(app).toString() }.getOrNull()
-                    ?: return@mapNotNull null
-                AppEntry(
-                    label = label,
-                    packageName = info.packageName,
-                    isSplit = !app.splitSourceDirs.isNullOrEmpty(),
-                    versionName = info.versionName,
-                )
-            }
+            .mapNotNull { entryFor(pm, it) }
             .sortedBy { it.label.lowercase() }
+    }
+
+    /**
+     * D3: launchable apps only: ONE queryIntentActivities(MAIN/LAUNCHER) pass
+     * gives the launchable package-name set (deduped by packageName); the
+     * installed-package rows supply versionName/applicationInfo. Own package excluded.
+     */
+    override fun launchablePackages(): List<AppEntry> {
+        val pm = context.packageManager
+        val launchable = pm.queryIntentActivities(
+            android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
+            0,
+        ).mapNotNull { it.activityInfo?.packageName }.toSet()
+        return pm.getInstalledPackages(0)
+            .filter { it.packageName in launchable }
+            .mapNotNull { entryFor(pm, it) }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    private fun entryFor(pm: PackageManager, info: android.content.pm.PackageInfo): AppEntry? {
+        val app = info.applicationInfo ?: return null
+        if (info.packageName == context.packageName) return null
+        val label = runCatching { pm.getApplicationLabel(app).toString() }.getOrNull() ?: return null
+        return AppEntry(
+            label = label,
+            packageName = info.packageName,
+            isSplit = !app.splitSourceDirs.isNullOrEmpty(),
+            versionName = info.versionName,
+        )
     }
 
     override fun captureInstalled(pkg: String, workDir: File): ApkSource {

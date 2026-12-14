@@ -634,11 +634,12 @@ class CloneViewModelTest {
             ioDispatcher = dispatcher,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
+        val beforePick = dispatcher.launched.size // init sweep + init history load already dispatched
         vm.pickApkFile() // registers only; nothing heavy on the caller thread
         assertEquals("no delivery before the launcher result", 0, saf.delivered)
         vm.onPickDelivered("content://x/Photos.apks") // opaque uri token; the VM must not care
         assertEquals("delivery must run exactly once", 1, saf.delivered)
-        assertEquals("delivery must be dispatched through ioDispatcher", 2, dispatcher.launched.size)
+        assertEquals("delivery must be dispatched through ioDispatcher", beforePick + 1, dispatcher.launched.size)
         assertEquals(CloneState.SourceReady(summary, "com.foo2", "Photos 2"), vm.state)
     }
 
@@ -1998,8 +1999,12 @@ class CloneViewModelTest {
         private val afterClear: List<HistoryEntry> = emptyList(),
     ) : HistoryStore {
         @Volatile var clears = 0
+        @Volatile var lists = 0
         val marks = java.util.Collections.synchronizedList(mutableListOf<String>())
-        override fun list(): List<HistoryEntry> = entries
+        override fun list(): List<HistoryEntry> {
+            lists += 1
+            return entries
+        }
         override fun upsert(e: HistoryEntry) {
             entries = entries.filterNot { it.clonePackage == e.clonePackage } + e
         }
@@ -2243,6 +2248,109 @@ class CloneViewModelTest {
         } finally {
             io.shutdownNow()
         }
+    }
+
+    // --- v1.6 Task 1: home screen state, recent home rows, launchable picker listing ---
+
+    private class RecordingPickerInstalled : InstalledAppsAdapter {
+        var listCalls = 0
+        var launchableCalls = 0
+        override fun listInstalled(): List<AppEntry> {
+            listCalls += 1
+            return listOf(AppEntry("All", "com.all", isSplit = false, versionName = "1.0"))
+        }
+
+        override fun launchablePackages(): List<AppEntry> {
+            launchableCalls += 1
+            return listOf(AppEntry("Launchable", "com.launch", isSplit = false, versionName = "2.0"))
+        }
+    }
+
+    @Test fun `home screen starts landing per process`() {
+        val vm = vm()
+        assertEquals(HomeScreen.LANDING, vm.homeScreen)
+        assertTrue(vm.recentEntries.isEmpty())
+    }
+
+    @Test fun `history remembers and restores the picker home screen`() {
+        val vm = vm()
+        vm.homeScreen = HomeScreen.PICKER
+        vm.showHistory = true
+        vm.closeHistory()
+        assertEquals(HomeScreen.PICKER, vm.homeScreen)
+        assertFalse(vm.showHistory)
+    }
+
+    @Test fun `history restores the screen it was opened from, not a later change`() {
+        val vm = vm()
+        vm.showHistory = true
+        vm.homeScreen = HomeScreen.PICKER
+        vm.closeHistory()
+        assertEquals(HomeScreen.LANDING, vm.homeScreen)
+    }
+
+    @Test fun `close history without a remembered screen falls back to landing`() {
+        val vm = vm()
+        vm.homeScreen = HomeScreen.PICKER
+        vm.closeHistory()
+        assertEquals(HomeScreen.LANDING, vm.homeScreen)
+    }
+
+    @Test fun `returning to idle keeps the remembered home screen`() {
+        val vm = vm()
+        vm.homeScreen = HomeScreen.PICKER
+        vm.pickSource()
+        assertTrue(vm.state is CloneState.SourceReady)
+        vm.cancel()
+        assertEquals(CloneState.Idle, vm.state)
+        assertEquals(HomeScreen.PICKER, vm.homeScreen)
+    }
+
+    @Test fun `home recent entries are the three newest rows from the one init load`() {
+        val entries = (1..5).map {
+            updateEntry(clone = "com.foo$it", original = "com.orig$it", originalLabel = "App $it", labelLiteral = "Clone $it")
+        }
+        val history = ListingHistory(entries)
+        val vm = vm(installed = VersionedInstalled(emptyMap()), history = history)
+        assertEquals("the VM fires the load once at init", 1, history.lists)
+        assertEquals(listOf("com.foo1", "com.foo2", "com.foo3"), vm.recentEntries.map { it.entry.clonePackage })
+        assertEquals("recent rows come from the loaded rows", vm.allRows.take(3), vm.recentEntries)
+    }
+
+    @Test fun `recent entries refresh with the single load facts pass and cap at three`() {
+        val history = ListingHistory(
+            listOf(
+                updateEntry(clone = "com.foo2", original = "com.foo"),
+                updateEntry(clone = "com.bar2", original = "com.bar", originalLabel = "Music", labelLiteral = "Music 2"),
+            ),
+        )
+        val installed = CountingInstalled(mapOf("com.foo" to 9L, "com.foo2" to 7L, "com.bar" to 9L, "com.bar2" to 7L))
+        val vm = vm(installed = installed, history = history)
+        assertEquals("init load reads each package once", 4, installed.factsCalls)
+        assertEquals(2, vm.recentEntries.size)
+        assertEquals(vm.allRows.take(3), vm.recentEntries)
+        history.entries = (1..4).map {
+            updateEntry(clone = "com.new$it", original = "com.src$it", originalLabel = "New $it", labelLiteral = "New $it")
+        }
+        vm.loadHistory()
+        assertEquals("one facts pass per package on the single load path", 4 + 8, installed.factsCalls)
+        assertEquals(listOf("com.new1", "com.new2", "com.new3"), vm.recentEntries.map { it.entry.clonePackage })
+    }
+
+    @Test fun `picker listing calls launchablePackages not listInstalled`() {
+        val installed = RecordingPickerInstalled()
+        val vm = vm(installed = installed)
+        assertEquals(listOf("com.launch"), vm.launchablePackages().map { it.packageName })
+        assertEquals(1, installed.launchableCalls)
+        assertEquals("the picker listing must not use the unfiltered scan", 0, installed.listCalls)
+    }
+
+    @Test fun `install package decisions stay on listInstalled`() {
+        val installed = RecordingPickerInstalled()
+        val vm = vm(installed = installed)
+        vm.chooseInstalled(AppEntry("Launchable", "com.launch", isSplit = false, versionName = "2.0"))
+        assertEquals(1, installed.listCalls)
+        assertEquals("choosing a source must not switch install decisions to the launchable scan", 0, installed.launchableCalls)
     }
 
     // --- F2 UI half: typed detail on the result screen ---
