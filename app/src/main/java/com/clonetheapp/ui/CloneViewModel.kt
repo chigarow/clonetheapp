@@ -923,6 +923,11 @@ class CloneViewModel(
             createdAtMs = now,
             updatedAtMs = now,
             lastInstall = "none",
+            artifactFile = when (val done = artifact) {
+                is CloneArtifact.SingleApk -> done.file.name
+                is CloneArtifact.ApksArchive -> done.file.name
+                null -> null
+            },
         )
         val gen = runGeneration
         launchHistoryWrite {

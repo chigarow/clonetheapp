@@ -1740,6 +1740,18 @@ class CloneViewModelTest {
         assertTrue(recorded.createdAtMs > 0)
     }
 
+    @Test fun `a successful clone stores the artifact filename in its history entry`() {
+        val history = RecordingHistory()
+        val dir = java.nio.file.Files.createTempDirectory("clone-artifact").toFile()
+        val vm = vm(
+            history = history,
+            runPipeline = { _, _, _, _ -> CloneArtifact.SingleApk(File(dir, "Nuvio RS 2.apk")) },
+        )
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals("Nuvio RS 2.apk", history.entries().single().artifactFile)
+    }
+
     @Test fun `an unresolved saf label falls back to the file base`() {
         val saf = object : SafAdapter {
             override fun openApk() = Unit
