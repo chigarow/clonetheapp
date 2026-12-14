@@ -338,4 +338,20 @@ class CloneHistoryStoreTest {
             assertEquals("control $control", listOf("a"), store.list().map { it.clonePackage })
         }
     }
+
+    @Test
+    fun `legacy json without artifactFile decodes with null artifactFile`() {
+        file.writeText(
+            """[{"clonePackage":"a","originalPackage":"com.original","originalLabel":"Original","labelLiteral":"Original","keepOriginalLabel":false,"sourceKind":"installed","sourceVersionCode":7,"createdAtMs":1,"updatedAtMs":1,"lastInstall":"none"}]""",
+        )
+        val only = CloneHistoryStore(file).list().single()
+        assertNull(only.artifactFile)
+    }
+
+    @Test
+    fun `artifactFile round-trips through save and list`() {
+        CloneHistoryStore(file).upsert(entry("a").copy(artifactFile = "Nuvio RS 2.apks"))
+        val only = CloneHistoryStore(file).list().single()
+        assertEquals("Nuvio RS 2.apks", only.artifactFile)
+    }
 }

@@ -24,6 +24,7 @@ data class HistoryEntry(
     val createdAtMs: Long,
     val updatedAtMs: Long,
     val lastInstall: String,
+    val artifactFile: String? = null,
 )
 
 /** VM seam so tests can inject a fake store. */
@@ -111,6 +112,7 @@ class CloneHistoryStore(private val file: File) : HistoryStore {
                     createdAtMs = (r["createdAtMs"] as Number).toLong(),
                     updatedAtMs = (r["updatedAtMs"] as Number).toLong(),
                     lastInstall = r["lastInstall"] as String,
+                    artifactFile = r["artifactFile"] as String?,
                 )
             }.getOrNull() ?: continue
             // Duplicate keys resolve last-wins by design (plain map overwrite).
@@ -169,6 +171,7 @@ private object HistoryJson {
                 append(",\"createdAtMs\":").append(entry.createdAtMs)
                 append(",\"updatedAtMs\":").append(entry.updatedAtMs)
                 append(",\"lastInstall\":").append(quote(entry.lastInstall))
+                append(",\"artifactFile\":").append(entry.artifactFile?.let(::quote) ?: "null")
                 append('}')
             }
         }
