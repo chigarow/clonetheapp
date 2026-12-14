@@ -12,6 +12,7 @@ import com.clonetheapp.adapters.InstallIntent
 import com.clonetheapp.adapters.InstallOutcome
 import com.clonetheapp.adapters.InstalledPackageFacts
 import com.clonetheapp.adapters.PickDelivery
+import com.clonetheapp.adapters.ReinstallExtractor
 import com.clonetheapp.adapters.CANCELED_PICK_DETAIL
 import com.clonetheapp.adapters.InstalledAppsAdapter
 import com.clonetheapp.adapters.KeyBackupManager
@@ -155,6 +156,7 @@ class CloneViewModelTest {
         keyBackupManager: KeyBackupManager = FakeKeyBackupManager(),
         scratchRoot: File = java.nio.file.Files.createTempDirectory("reinstall-scratch").toFile(),
         inspectBasePackage: (List<File>) -> String? = { "com.foo2" },
+        extractMembers: (File, File) -> List<File>? = ReinstallExtractor::members,
         runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit, (PipelineEvent) -> Unit) -> CloneArtifact = instantRun,
     ) = CloneViewModel(
         machine = machine,
@@ -171,6 +173,7 @@ class CloneViewModelTest {
         history = history,
         keyBackupManager = keyBackupManager,
         inspectBasePackage = inspectBasePackage,
+        extractMembers = extractMembers,
     )
 
     /** Setup shorthand for the helper VMs: issue a pick and deliver it inline. */
@@ -2954,6 +2957,116 @@ class CloneViewModelTest {
 
         install.release(InstallOutcome.Success())
         assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `non-IO extractor failure clears reinstall state and keeps VM responsive`() {
+        val storeDir = fakeStoreDir()
+        val archive = File(storeDir, "clone.apks").apply { writeBytes(byteArrayOf(1)) }
+        val scratch = java.nio.file.Files.createTempDirectory("reinstall-extractor-fail").toFile()
+        var fail = true
+        val install = CapturingInstall()
+        val installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2"))
+        val vm = vm(
+            install = install,
+            output = FakeStoredOutput(storeDir),
+            installed = installed,
+            scratchRoot = scratch,
+            extractMembers = { _, _ ->
+                if (fail) throw IllegalStateException("boom")
+                listOf(archive)
+            },
+        )
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        val entry = reinstallEntry(artifactFile = "clone.apks")
+
+        vm.reinstall(entry)
+
+        assertFalse(vm.reinstallActive)
+        assertNull(vm.inFlightWorkDir)
+        assertNull(vm.inFlightPackage)
+        assertTrue(
+            "the typed failure must surface through the notice channel: $notices",
+            HistoryNotice.ReinstallFailed(ErrorCode.INPUT_UNREADABLE) in notices,
+        )
+        assertEquals(0, install.claims)
+        awaitTrue(2_000) { reinstallWorkDirs(scratch).isEmpty() }
+
+        fail = false
+        vm.reinstall(entry)
+
+        assertEquals("the VM must stay responsive after the failure", 1, install.claims)
+        assertEquals("com.foo2", install.seenPackage)
+        assertFalse(vm.reinstallActive)
+    }
+
+    @Test fun `cancel-then-stale-failure touches nothing`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apks").writeBytes(byteArrayOf(1))
+        val scratch = java.nio.file.Files.createTempDirectory("reinstall-stale-fail").toFile()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val io = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val install = CapturingInstall()
+            val vm = vm(
+                install = install,
+                output = FakeStoredOutput(storeDir),
+                installed = MutableInstalled(mutableSetOf("com.foo", "com.foo2")),
+                scratchRoot = scratch,
+                ioDispatcher = io,
+                extractMembers = { _, _ ->
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    throw IllegalStateException("late boom")
+                },
+            )
+            val notices = mutableListOf<HistoryNotice>()
+            vm.onHistoryMessage = { notices += it }
+            val entry = reinstallEntry(artifactFile = "clone.apks")
+
+            vm.reinstall(entry)
+            assertTrue("the extractor must be entered", entered.await(2, TimeUnit.SECONDS))
+            assertTrue(vm.reinstallActive)
+
+            vm.cancel()
+            assertFalse(vm.reinstallActive)
+            val noticesAfterCancel = notices.toList()
+            val stateAfterCancel = vm.state
+
+            release.countDown()
+            awaitTrue(2_000) { reinstallWorkDirs(scratch).isEmpty() }
+
+            assertEquals("a stale failure must post nothing", noticesAfterCancel, notices)
+            assertTrue(
+                "no typed failure may land after cancel: $notices",
+                notices.none { it is HistoryNotice.ReinstallFailed },
+            )
+            assertEquals(stateAfterCancel, vm.state)
+            assertFalse(vm.reinstallActive)
+            assertEquals(0, install.claims)
+        } finally {
+            io.close()
+        }
+    }
+
+    @Test fun `default scope is supervised and the reinstall catch rethrows cancellation`() {
+        val source = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/CloneViewModel.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/CloneViewModel.kt"),
+        ).first { it.isFile }
+        val text = source.readText()
+        val scopeLine = text.lineSequence().first { it.contains("private val scope") }
+        assertTrue("the default scope line must carry SupervisorJob: $scopeLine", scopeLine.contains("SupervisorJob()"))
+        assertTrue(
+            "the default scope line must stay on Main.immediate: $scopeLine",
+            scopeLine.contains("Dispatchers.Main.immediate"),
+        )
+        assertTrue(
+            "the reinstall catch must rethrow CancellationException",
+            Regex("""catch \(e: CancellationException\) \{\s*throw e""").containsMatchIn(text),
+        )
+        assertTrue("the reinstall boundary must catch Exception", text.contains("catch (e: Exception)"))
     }
 
     // --- History deletion: stored artifact cleanup + reinstall teardown ---

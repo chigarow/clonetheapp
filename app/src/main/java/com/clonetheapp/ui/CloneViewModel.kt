@@ -36,6 +36,7 @@ import com.clonetheapp.domain.CloneStateMachine
 import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,7 +64,12 @@ sealed interface HistoryNotice {
  * Thin plain state-holder between the XML screens and the domain machine; the
  * Activity renders from [state]. Adapters are injected seams with fakes until
  * Task 12. Only [CloneException] from the pipeline is typed; any other throwable
- * is a programming error and crashes honestly. Progress arrives through two
+ * is a programming error and crashes honestly. The reinstall IO boundary is a
+ * typed boundary instead: a raw throw from member extraction is caught
+ * (CancellationException rethrown) and surfaces as INPUT_UNREADABLE through
+ * HistoryNotice.ReinstallFailed, per the adapter-boundary rule that raw
+ * exceptions never escape; the crash-honest contract applies to paths outside
+ * typed boundaries. Progress arrives through two
  * per-run callbacks: coarse stage percentages and pipeline events that feed the
  * bounded run log.
  */
@@ -75,7 +81,7 @@ class CloneViewModel(
     private var output: OutputStore,
     private var runPipeline: suspend (CloneSpec, CloneSourceBinding?, onProgress: (String, Int) -> Unit, onEvent: (PipelineEvent) -> Unit) -> CloneArtifact,
     val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main.immediate),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     /** A1: releases a Done artifact's durable files when the Done screen exits. */
     private val releaseArtifact: (CloneArtifact) -> Unit = ::deleteDurableMembers,
     /** A6: the artifact's expected installed identity; null = cannot prove it. */
@@ -100,6 +106,8 @@ class CloneViewModel(
             members.asSequence().map { MemberInspector().inspect(it) }.firstOrNull { it.splitName == null }?.packageName
         }.getOrNull()
     },
+    /** Reinstall member extraction seam; the real signature is nullable (null = unreadable archive). */
+    private val extractMembers: (File, File) -> List<File>? = ReinstallExtractor::members,
 ) {
     /** Invoked after every machine transition; the Activity re-renders. */
     var onUpdate: (() -> Unit)? = null
@@ -820,12 +828,26 @@ class CloneViewModel(
         postHistoryNotice(HistoryNotice.ReinstallStarted)
         onUpdate?.invoke() // so the Update-button guard rebinds
         scope.launch(ioDispatcher) {
-            val resolved: List<File>? = if (singleApk) {
-                listOf(episodeFile)
-            } else {
-                ReinstallExtractor.members(episodeFile, episodeWorkDir)
+            val resolved: List<File>?
+            val inspected: String?
+            try {
+                resolved = if (singleApk) {
+                    listOf(episodeFile)
+                } else {
+                    extractMembers(episodeFile, episodeWorkDir)
+                }
+                inspected = if (resolved.isNullOrEmpty()) null else runCatching { inspectBasePackage(resolved) }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scope.launch {
+                    if (disposed || installGeneration != gen) return@launch
+                    abortReinstallEpisode(gen)
+                    postHistoryNotice(HistoryNotice.ReinstallFailed(ErrorCode.INPUT_UNREADABLE))
+                    onUpdate?.invoke()
+                }
+                return@launch
             }
-            val inspected = if (resolved.isNullOrEmpty()) null else runCatching { inspectBasePackage(resolved) }.getOrNull()
             if (resolved.isNullOrEmpty() || inspected != episodeEntry.clonePackage) {
                 scope.launch {
                     if (disposed || installGeneration != gen) return@launch
