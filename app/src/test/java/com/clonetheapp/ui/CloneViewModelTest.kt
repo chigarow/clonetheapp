@@ -59,130 +59,6 @@ class CloneViewModelTest {
         val artifact = CloneArtifact.SingleApk(File("/fake/photos-clone.apk"))
     }
 
-    private class FakeSaf : SafAdapter {
-        override fun openApk() = Unit
-
-        override fun onPicked(uri: Any?, onPicked: (PickDelivery) -> Unit, onError: (CloneException) -> Unit) =
-            onPicked(PickDelivery(summary, File("/fake/photos.apk"), displayName = "Photos"))
-    }
-
-    private class FakeInstalled : InstalledAppsAdapter {
-        override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
-    }
-
-    private class FakeInstall : InstallAdapter {
-        var outcome: InstallOutcome = InstallOutcome.Success()
-        var holdOutcome = false
-        private var held: ((InstallOutcome) -> Unit)? = null
-
-        override fun install(
-            members: List<File>,
-            clonePackage: String,
-            intent: InstallIntent,
-            onResult: (InstallOutcome) -> Unit,
-        ) {
-            if (holdOutcome) held = onResult else onResult(outcome)
-        }
-
-        fun release() {
-            held?.invoke(outcome)
-            held = null
-        }
-    }
-
-    /** Task 7 fake: holds every callback so a test releases it after a rebind. */
-    private class FakeKeyBackupManager : KeyBackupManager {
-        var launchCount = 0
-        var exportPassphrase: CharArray? = null
-        var importUri: Any? = null
-        var importPassphrase: CharArray? = null
-        private var exportCallback: ((Result<Unit>) -> Unit)? = null
-        private var importCallback: ((Result<Unit>) -> Unit)? = null
-
-        override fun export(passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
-            exportPassphrase = passphrase
-            exportCallback = onResult
-        }
-
-        override fun launchImportPick() {
-            launchCount += 1
-        }
-
-        override fun importPicked(uri: Any?, passphrase: CharArray, onResult: (Result<Unit>) -> Unit) {
-            importUri = uri
-            importPassphrase = passphrase
-            importCallback = onResult
-        }
-
-        fun releaseExport(result: Result<Unit> = Result.success(Unit)) {
-            val callback = exportCallback
-            exportCallback = null
-            callback?.invoke(result)
-        }
-
-        fun releaseImport(result: Result<Unit> = Result.success(Unit)) {
-            val callback = importCallback
-            importCallback = null
-            callback?.invoke(result)
-        }
-    }
-
-    private val fakeOutput = object : OutputStore {
-        override fun keep(artifact: CloneArtifact): List<File> = listOf(
-            when (artifact) {
-                is CloneArtifact.SingleApk -> artifact.file
-                is CloneArtifact.ApksArchive -> artifact.file
-            },
-        )
-
-        override fun export(artifact: CloneArtifact, onResult: (ExportOutcome) -> Unit) = onResult(ExportOutcome.Exported)
-    }
-
-    private val instantRun: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit, (PipelineEvent) -> Unit) -> CloneArtifact =
-        { spec, _, _, _ -> CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk")) }
-
-    /** Default expected artifact facts for reconcile tests: signer "aa", version 7. */
-    private val expectedFacts: (CloneArtifact) -> ExpectedInstallFacts? = { ExpectedInstallFacts(7, "aa") }
-
-    private fun vm(
-        machine: CloneStateMachine = CloneStateMachine(),
-        saf: SafAdapter = FakeSaf(),
-        install: InstallAdapter = FakeInstall(),
-        output: OutputStore = fakeOutput,
-        installed: InstalledAppsAdapter = FakeInstalled(),
-        artifactFacts: (CloneArtifact) -> ExpectedInstallFacts? = expectedFacts,
-        releaseArtifact: (CloneArtifact) -> Unit = {},
-        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
-        history: HistoryStore = CloneHistoryStore(File.createTempFile("clone-history", ".json")),
-        keyBackupManager: KeyBackupManager = FakeKeyBackupManager(),
-        scratchRoot: File = java.nio.file.Files.createTempDirectory("reinstall-scratch").toFile(),
-        inspectBasePackage: (List<File>) -> String? = { "com.foo2" },
-        extractMembers: (File, File) -> List<File>? = ReinstallExtractor::members,
-        runPipeline: suspend (CloneSpec, CloneSourceBinding?, (String, Int) -> Unit, (PipelineEvent) -> Unit) -> CloneArtifact = instantRun,
-    ) = CloneViewModel(
-        machine = machine,
-        saf = saf,
-        installedApps = installed,
-        installAdapter = install,
-        output = output,
-        runPipeline = runPipeline,
-        ioDispatcher = ioDispatcher,
-        scope = CoroutineScope(Dispatchers.Unconfined),
-        releaseArtifact = releaseArtifact,
-        artifactFacts = artifactFacts,
-        scratchRoot = scratchRoot,
-        history = history,
-        keyBackupManager = keyBackupManager,
-        inspectBasePackage = inspectBasePackage,
-        extractMembers = extractMembers,
-    )
-
-    /** Setup shorthand for the helper VMs: issue a pick and deliver it inline. */
-    private fun CloneViewModel.pickSource() {
-        pickApkFile()
-        onPickDelivered("content://setup")
-    }
-
     // --- FIX 1: pending install user action path ---
     @Test fun `pending user action holds install pending then completes to done`() {
         val fakeInstall = FakeInstall().apply { outcome = InstallOutcome.PendingUserAction(intentSender = null) }
@@ -271,7 +147,7 @@ class CloneViewModelTest {
             saf = FakeSaf(),
             installedApps = installed,
             installAdapter = capturing,
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = instantRun,
             ioDispatcher = Dispatchers.Unconfined,
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -300,7 +176,7 @@ class CloneViewModelTest {
             saf = FakeSaf(),
             installedApps = installed,
             installAdapter = capturing,
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = instantRun,
             ioDispatcher = Dispatchers.Unconfined,
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -394,7 +270,7 @@ class CloneViewModelTest {
             saf = saf,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
@@ -433,7 +309,7 @@ class CloneViewModelTest {
             saf = saf,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
@@ -469,7 +345,7 @@ class CloneViewModelTest {
             saf = saf,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
@@ -523,7 +399,7 @@ class CloneViewModelTest {
             saf = saf,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
@@ -562,7 +438,7 @@ class CloneViewModelTest {
             saf = saf1,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = { spec, binding, _, _ ->
                 bindings1 += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
@@ -582,7 +458,7 @@ class CloneViewModelTest {
             saf = saf2,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = { spec, binding, _, _ ->
                 bindings2 += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
@@ -617,7 +493,7 @@ class CloneViewModelTest {
             saf = StagingFakeSaf(picks),
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = instantRun,
             ioDispatcher = io,
             scope = CoroutineScope(main),
@@ -639,7 +515,7 @@ class CloneViewModelTest {
             saf = StagingFakeSaf(picks),
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = instantRun,
             ioDispatcher = io,
             scope = CoroutineScope(main),
@@ -661,7 +537,7 @@ class CloneViewModelTest {
             saf = saf,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = { spec, binding, _, _ ->
                 bindings += binding
                 CloneArtifact.SingleApk(File("/fake/clones/${spec.clonePackage}.apk"))
@@ -714,7 +590,7 @@ class CloneViewModelTest {
             saf = failing,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = instantRun,
             ioDispatcher = Dispatchers.Unconfined,
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -753,7 +629,7 @@ class CloneViewModelTest {
             saf = saf,
             installedApps = FakeInstalled(),
             installAdapter = FakeInstall(),
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = instantRun,
             ioDispatcher = dispatcher,
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -846,7 +722,7 @@ class CloneViewModelTest {
             saf = FakeSaf(),
             installedApps = installed,
             installAdapter = installing,
-            output = fakeOutput,
+            output = FakeOutputStore(),
             runPipeline = instantRun,
             ioDispatcher = io,
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -913,7 +789,7 @@ class CloneViewModelTest {
         vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
         vm.install()
         vm.markInstallActionLaunched() // the first render launched the sender
-        vm.rebind(FakeSaf(), fakeOutput) { _, _, _, _ -> artifact } // simulated recreation
+        vm.rebind(FakeSaf(), FakeOutputStore()) { _, _, _, _ -> artifact } // simulated recreation
 
         assertTrue("the consumed flag must survive recreation inside the retained VM", vm.installActionConsumed)
         assertNull(
@@ -998,7 +874,7 @@ class CloneViewModelTest {
         vm.startKeyBackupExport("secret".toCharArray()) { result = it }
         assertTrue("export must mark the VM busy", vm.keyBackupBusy)
 
-        vm.rebind(FakeSaf(), fakeOutput, FakeKeyBackupManager(), instantRun) // simulated recreation
+        vm.rebind(FakeSaf(), FakeOutputStore(), FakeKeyBackupManager(), instantRun) // simulated recreation
 
         assertTrue("busy must survive recreation inside the retained VM", vm.keyBackupBusy)
         beforeRecreation.releaseExport()
@@ -1017,7 +893,7 @@ class CloneViewModelTest {
         assertEquals("the pick must launch through the seam", 1, beforeRecreation.launchCount)
 
         val afterRecreation = FakeKeyBackupManager()
-        vm.rebind(FakeSaf(), fakeOutput, afterRecreation, instantRun) // simulated recreation
+        vm.rebind(FakeSaf(), FakeOutputStore(), afterRecreation, instantRun) // simulated recreation
 
         assertTrue("busy must survive recreation", vm.keyBackupBusy)
         assertTrue("the pending import must survive recreation", vm.hasPendingKeyBackupImport)
@@ -1040,7 +916,7 @@ class CloneViewModelTest {
         var result: Result<Unit>? = null
         val passphrase = "secret".toCharArray()
         vm.startKeyBackupImport(passphrase) { result = it }
-        vm.rebind(FakeSaf(), fakeOutput, FakeKeyBackupManager(), instantRun)
+        vm.rebind(FakeSaf(), FakeOutputStore(), FakeKeyBackupManager(), instantRun)
         vm.onKeyBackupPicked(null)
 
         assertFalse("a canceled pick must re-enable the controls", vm.keyBackupBusy)
@@ -1127,7 +1003,7 @@ class CloneViewModelTest {
                 saf = FakeSaf(),
                 installedApps = installed,
                 installAdapter = installing,
-                output = fakeOutput,
+                output = FakeOutputStore(),
                 runPipeline = instantRun,
                 ioDispatcher = Dispatchers.IO,
                 scope = CoroutineScope(mainDispatcher),
@@ -1186,7 +1062,7 @@ class CloneViewModelTest {
                 saf = FakeSaf(),
                 installedApps = FakeInstalled(),
                 installAdapter = FakeInstall(),
-                output = fakeOutput,
+                output = FakeOutputStore(),
                 runPipeline = { spec, _, onProgress, _ ->
                     progress = onProgress
                     sinkHeld.countDown()
