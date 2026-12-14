@@ -344,6 +344,71 @@ class MainActivityWiringTest {
 
     // --- A10: the reconciled install is visible in the Done rendering input ---
 
+    // --- Task 9: home mode, D1 back priority, no-IME expand, refresh ---
+
+    @Test
+    fun `home mode maps chip ids`() {
+        assertEquals(HomeMode.Apps, homeMode(com.clonetheapp.R.id.chip_mode_apps))
+        assertEquals(HomeMode.Files, homeMode(com.clonetheapp.R.id.chip_mode_files))
+        assertEquals("unknown chip falls back to apps", HomeMode.Apps, homeMode(0))
+    }
+
+    @Test
+    fun `search is visible only in apps mode`() {
+        assertTrue(searchVisible(HomeMode.Apps))
+        assertFalse(searchVisible(HomeMode.Files))
+    }
+
+    @Test
+    fun `D1 back press collapses search before history back`() {
+        assertEquals(HomeBackAction.CollapseSearch, homeBackAction(searchShowing = true, historyShown = true))
+        assertEquals(HomeBackAction.CollapseSearch, homeBackAction(searchShowing = true, historyShown = false))
+        assertEquals(HomeBackAction.HistoryBack, homeBackAction(searchShowing = false, historyShown = true))
+        assertEquals(HomeBackAction.Default, homeBackAction(searchShowing = false, historyShown = false))
+    }
+
+    @Test
+    fun `idle search expand shows without focus steal or IME`() {
+        val source = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue("idle expand must show the SearchView", source.contains("homeSearchView?.show()"))
+        assertTrue("idle expand must clear focus after show (D1)", source.contains("clearFocus()"))
+        assertTrue("idle expand must post the clearFocus", source.contains(".post {"))
+        assertFalse("code must never request focus for the idle expand", source.contains("requestFocusAndShowKeyboard"))
+        assertFalse("code must never requestFocus on the home search", source.contains("homeSearchView?.requestFocus"))
+    }
+
+    private class MutableInstalled(var entries: List<AppEntry>) : InstalledAppsAdapter {
+        override fun listInstalled(): List<AppEntry> = entries
+    }
+
+    @Test
+    fun `refresh preserves query and picks up apps installed while backgrounded`() {
+        val installed = MutableInstalled(listOf(AppEntry("Coffee", "com.coffee", false, "1.0")))
+        val vm = CloneViewModel(
+            saf = FakeSaf(),
+            installedApps = installed,
+            installAdapter = FakeInstall(),
+            output = fakeOutput,
+            runPipeline = { _, _, _, _ -> firstRun },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val before = AppPickerModel(vm.listInstalled()).apply { query = "cof" }
+        assertEquals(listOf("com.coffee"), before.visible().map { it.packageName })
+        // An app installed while backgrounded appears on the next query.
+        installed.entries = installed.entries + AppEntry("Coffee filters", "com.coffee.filters", false, "2.0")
+        val refreshed = refreshedHomeModel(before, vm.listInstalled())
+        assertEquals("refresh preserves the current query", "cof", refreshed.query)
+        assertEquals(
+            "stale-list regression: newly installed match appears on return",
+            listOf("com.coffee", "com.coffee.filters"),
+            refreshed.visible().map { it.packageName },
+        )
+        assertEquals("com.coffee.filters", refreshed.select(1)?.packageName)
+    }
+
     @Test
     fun `reconciled suffix renders on the done artifact line`() {
         assertEquals(

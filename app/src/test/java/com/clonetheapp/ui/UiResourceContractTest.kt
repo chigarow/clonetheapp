@@ -269,13 +269,12 @@ class UiResourceContractTest {
 
     @Test fun `pinned layout IDs remain present`() {
         val inventory = mapOf(
-            "screen_sources" to setOf("txt_sources_title", "txt_sources_hint", "btn_pick_file", "btn_choose_app", "btn_overflow", "btn_history"),
+            "screen_sources" to setOf("toolbar_sources", "search_bar_home", "search_view_home", "chip_group_source", "chip_mode_apps", "chip_mode_files", "group_file_cards", "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty"),
             "screen_history" to setOf("btn_history_back", "txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
             "row_history" to setOf("txt_history_label", "txt_history_subtitle", "txt_history_status", "btn_history_update"),
             "screen_form" to setOf("txt_form_title", "form_panel", "txt_source_name", "txt_source_pkg", "edt_package", "edt_label", "chk_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run"),
             "screen_result" to setOf("banner_result_state", "img_result_state", "txt_result_title", "txt_result_artifact", "txt_result_block", "txt_result_storage", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
             "dialog_key_backup" to setOf("edt_export_passphrase", "btn_export_key", "edt_import_passphrase", "btn_import_key"),
-            "dialog_app_picker" to setOf("edt_search", "list_apps", "txt_picker_empty"),
             "row_installed_app" to setOf("img_app_icon", "txt_app_label", "txt_app_subtitle", "txt_app_split_badge"),
             "view_log_terminal_panel" to setOf("log_terminal", "log_terminal_scroll"),
         )
@@ -362,7 +361,6 @@ class UiResourceContractTest {
         val android = "http://schemas.android.com/apk/res/android"
         val material = "com.google.android.material."
         for ((layout, controls) in mapOf(
-            "screen_sources" to mapOf("btn_pick_file" to "button.MaterialButton", "btn_choose_app" to "button.MaterialButton", "btn_overflow" to "button.MaterialButton"),
             "screen_form" to mapOf("edt_package" to "textfield.TextInputEditText", "edt_label" to "textfield.TextInputEditText", "chk_keep_label" to "checkbox.MaterialCheckBox"),
             "screen_result" to mapOf("btn_install" to "button.MaterialButton", "btn_keep" to "button.MaterialButton", "btn_export" to "button.MaterialButton"),
         )) {
@@ -403,37 +401,68 @@ class UiResourceContractTest {
         }
     }
 
-    @Test fun `picker typed search disables fullscreen IME extraction`() {
+    @Test fun `home screen searchbar chips cards and inline list contract`() {
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder()
         val android = "http://schemas.android.com/apk/res/android"
-        for (layout in listOf("layout/dialog_app_picker.xml", "layout-land/dialog_app_picker.xml")) {
-            val elements = parser.parse(File(resDir, layout)).getElementsByTagName("*")
-            val views = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
-            val ids = views.mapNotNull {
-                it.getAttributeNS(android, "id").takeIf { id -> id.startsWith("@+id/") }
-                    ?.substringAfter('/')
-            }.toSet()
-            assertTrue("$layout missing picker IDs", ids.containsAll(setOf("edt_search", "list_apps", "txt_picker_empty")))
-            val search = views.first { it.getAttributeNS(android, "id") == "@+id/edt_search" }
-            assertEquals("com.google.android.material.textfield.TextInputEditText", search.tagName)
-            assertTrue(search.getAttributeNS(android, "imeOptions").split('|').contains("flagNoExtractUi"))
+        val app = "http://schemas.android.com/apk/res-auto"
+        val file = File(resDir, "layout/screen_sources.xml")
+        val elements = parser.parse(file).getElementsByTagName("*")
+        val views = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        fun bareId(view: org.w3c.dom.Element) = view.getAttributeNS(android, "id").removePrefix("@+id/")
+        fun byId(id: String) = views.first { bareId(it) == id }
+        // Exact ID set for the rewritten home screen.
+        assertEquals(setOf(
+            "toolbar_sources", "search_bar_home", "search_view_home", "chip_group_source",
+            "chip_mode_apps", "chip_mode_files", "group_file_cards",
+            "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty",
+        ), views.mapNotNull { it.getAttributeNS(android, "id").takeIf { id -> id.startsWith("@+id/") }?.removePrefix("@+id/") }.toSet())
+        assertEquals("com.google.android.material.appbar.MaterialToolbar", byId("toolbar_sources").tagName)
+        assertEquals("com.google.android.material.search.SearchBar", byId("search_bar_home").tagName)
+        assertEquals("com.google.android.material.search.SearchView", byId("search_view_home").tagName)
+        assertEquals("com.google.android.material.chip.ChipGroup", byId("chip_group_source").tagName)
+        assertEquals("true", byId("chip_group_source").getAttributeNS(app, "singleSelection"))
+        assertEquals("true", byId("chip_group_source").getAttributeNS(app, "selectionRequired"))
+        for (chip in listOf("chip_mode_apps", "chip_mode_files")) {
+            assertEquals(chip, "com.google.android.material.chip.Chip", byId(chip).tagName)
+            assertEquals("$chip 48dp target", "48dp", byId(chip).getAttributeNS(android, "minHeight"))
         }
-    }
-
-    @Test fun `landscape picker drops the dialog title but keeps the rail cancel`() {
-        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
-            .newDocumentBuilder()
-        val android = "http://schemas.android.com/apk/res/android"
-        fun views(layout: String) = parser.parse(File(resDir, layout)).getElementsByTagName("*").let { elements ->
-            (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+        for (id in listOf("toolbar_sources", "card_apk", "card_xapk", "card_apkm", "card_apks")) {
+            assertEquals("$id 48dp target", "48dp", byId(id).getAttributeNS(android, "minHeight"))
         }
-        fun hasTitle(layout: String) = views(layout).any {
-            it.getAttributeNS(android, "text") == "@string/choose_installed"
+        for (card in listOf("card_apk", "card_xapk", "card_apkm", "card_apks")) {
+            assertEquals(card, "com.google.android.material.card.MaterialCardView", byId(card).tagName)
         }
-        assertTrue("landscape picker must not render the title in the rail", !hasTitle("layout-land/dialog_app_picker.xml"))
-        assertTrue("landscape rail cancel missing",
-            views("layout-land/dialog_app_picker.xml").any { it.getAttributeNS(android, "id") == "@+id/btn_picker_cancel" })
+        // The app list scrolls inside the SearchView content.
+        var ancestor = byId("list_apps").parentNode
+        var insideSearchView = false
+        while (ancestor is org.w3c.dom.Element) {
+            if (ancestor.getAttributeNS(android, "id") == "@+id/search_view_home") insideSearchView = true
+            ancestor = ancestor.parentNode
+        }
+        assertTrue("list_apps must live inside search_view_home", insideSearchView)
+        // No-match empty state is present and starts gone.
+        assertEquals("gone", byId("txt_picker_empty").getAttributeNS(android, "visibility"))
+        assertEquals("@string/picker_empty", byId("txt_picker_empty").getAttributeNS(android, "text"))
+        assertTrue("screen_sources must not use literal hex", !Regex("android:(textColor|background|tint)=\"#").containsMatchIn(file.readText()))
+        // Rows wrap content with a 48dp floor.
+        val row = parser.parse(File(resDir, "layout/row_installed_app.xml")).getElementsByTagName("*")
+        val rowRoot = (0 until row.length).map { row.item(it) as org.w3c.dom.Element }.first()
+        assertEquals("wrap_content", rowRoot.getAttributeNS(android, "layout_height"))
+        assertEquals("48dp", rowRoot.getAttributeNS(android, "minHeight"))
+        // Toolbar menu carries history, key backup, and output folder.
+        val menu = File(resDir, "menu/menu_home.xml").readText()
+        for (item in listOf("action_history", "action_key_backup", "action_output_folder")) {
+            assertTrue("menu_home missing $item", menu.contains("android:id=\"@+id/$item\""))
+        }
+        // The dialog picker path is deleted.
+        assertTrue("dialog_app_picker.xml must stay deleted", !File(resDir, "layout/dialog_app_picker.xml").exists())
+        assertTrue("layout-land/dialog_app_picker.xml must stay deleted", !File(resDir, "layout-land/dialog_app_picker.xml").exists())
+        val pickerKt = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/InstalledAppPicker.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/InstalledAppPicker.kt"),
+        ).firstOrNull { it.isFile }
+        assertTrue("InstalledAppPicker.kt must stay deleted", pickerKt == null)
     }
 
     @Test fun `sources and history polish pins`() {
@@ -448,27 +477,19 @@ class UiResourceContractTest {
             "layout/screen_history.xml" to "btn_history_back",
             "layout/screen_history.xml" to "btn_history_clear",
             "layout/row_history.xml" to "btn_history_update",
-            "layout-land/dialog_app_picker.xml" to "btn_picker_cancel",
         )) {
             val button = byId(layout, id)
             assertEquals("$id must wrap height for 200% font scale", "wrap_content", button.getAttributeNS(android, "layout_height"))
             assertEquals("$id must keep 48dp touch target", "48dp", button.getAttributeNS(android, "minHeight"))
         }
-        for ((layout, ids) in mapOf(
-            "layout/screen_sources.xml" to setOf("btn_pick_file", "btn_choose_app", "btn_history"),
-            "layout/screen_form.xml" to setOf("btn_confirm", "btn_cancel", "btn_cancel_run"),
-        )) {
-            for (id in ids) {
-                assertEquals("$id must escape the 320dp M3 cap", "@null", byId(layout, id).getAttributeNS(android, "maxWidth"))
-            }
+        for (id in listOf("btn_confirm", "btn_cancel", "btn_cancel_run")) {
+            assertEquals("$id must escape the 320dp M3 cap", "@null", byId("layout/screen_form.xml", id).getAttributeNS(android, "maxWidth"))
         }
         assertEquals("@drawable/history_row_bg", views("layout/row_history.xml").first().getAttributeNS(android, "background"))
         val list = byId("layout/screen_history.xml", "list_history")
         assertEquals("?attr/colorSurfaceContainer", list.getAttributeNS(android, "background"))
         assertEquals("@color/outline_variant", list.getAttributeNS(android, "divider"))
         assertEquals("1dp", list.getAttributeNS(android, "dividerHeight"))
-        assertEquals("?attr/textAppearanceHeadlineSmall", byId("layout/screen_sources.xml", "txt_sources_title").getAttributeNS(android, "textAppearance"))
-        assertEquals("?attr/textAppearanceBodyMedium", byId("layout/screen_sources.xml", "txt_sources_hint").getAttributeNS(android, "textAppearance"))
         assertTrue("screen_sources colors must go through ?attr only", !File(resDir, "layout/screen_sources.xml").readText().contains("@color/"))
     }
 
@@ -590,12 +611,12 @@ class UiResourceContractTest {
         assertEquals("8dp", shape.first { it.tagName == "corners" }.getAttributeNS(android, "radius"))
 
         val picker = sequenceOf(
-            File("src/main/java/com/clonetheapp/ui/InstalledAppPicker.kt"),
-            File("app/src/main/java/com/clonetheapp/ui/InstalledAppPicker.kt"),
+            File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/MainActivity.kt"),
         ).first { it.isFile }.readText()
-        assertTrue("picker tile resolves via theme attr",
+        assertTrue("home adapter tile resolves via theme attr",
             picker.contains("MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurfaceContainer)"))
-        assertTrue("picker tile must not read the raw color resource", !picker.contains("R.color.surface_container"))
-        assertTrue("picker tile corner is 8dp", picker.contains("8 * context.resources.displayMetrics.density"))
+        assertTrue("home adapter tile must not read the raw color resource", !picker.contains("R.color.surface_container"))
+        assertTrue("home adapter tile corner is 8dp", picker.contains("8 * context.resources.displayMetrics.density"))
     }
 }

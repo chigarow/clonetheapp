@@ -125,4 +125,10 @@
         <item>Name Z-A</item>
         <item>Not installed first</item>
     </string-array>
+    <string name="source_mode_apps">Installed apps</string>
+    <string name="source_mode_files">Files</string>
+    <string name="source_card_apk">APK file</string>
+    <string name="source_card_xapk">XAPK file</string>
+    <string name="source_card_apkm">APKM file</string>
+    <string name="source_card_apks">APKS file</string>
 </resources>

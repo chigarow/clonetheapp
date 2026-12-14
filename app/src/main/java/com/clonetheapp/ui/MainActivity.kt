@@ -27,14 +27,18 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.ListView
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import android.text.Editable
 import android.text.TextWatcher
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.view.LayoutInflater
+import androidx.lifecycle.lifecycleScope
 import com.clonetheapp.R
 import com.clonetheapp.adapters.AndroidInstallAdapter
+import com.clonetheapp.adapters.AppEntry
 import com.clonetheapp.adapters.AndroidKeyBackupManager
 import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.AndroidOutputStore
@@ -61,12 +65,17 @@ import com.clonetheapp.preflight.PreflightProbe
 import com.clonetheapp.domain.CloneState
 import com.clonetheapp.domain.PackageNameValidator
 import com.clonetheapp.domain.SourceSummary
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.search.SearchBar
+import com.google.android.material.search.SearchView
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -136,6 +145,11 @@ class MainActivity : AppCompatActivity() {
     private var boundSummary: SourceSummary? = null
     private var historyActionMode: ActionMode? = null
     private var lastHistoryRows: List<HistoryRowModel>? = null
+    private var homeSearchView: SearchView? = null
+    private var homeModel: AppPickerModel? = null
+    private var homeAdapter: HomeAppsAdapter? = null
+    private var homeLoaded = false
+    private var selectedHomeMode: HomeMode = HomeMode.Apps
 
     companion object {
         internal const val installRequestCode = 4001
@@ -146,6 +160,20 @@ class MainActivity : AppCompatActivity() {
     private val historyBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             vm.closeHistory()
+        }
+    }
+
+    /** D1: registered after [historyBack], so it wins while the home search can collapse. */
+    private val searchBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            when (homeBackAction(homeSearchView?.isShowing == true, vm.shouldShowHistory(vm.state))) {
+                HomeBackAction.CollapseSearch -> homeSearchView?.hide()
+                HomeBackAction.HistoryBack -> vm.closeHistory()
+                HomeBackAction.Default -> {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
         }
     }
 
@@ -171,12 +199,19 @@ class MainActivity : AppCompatActivity() {
         // while its pending state stays inside the retained VM.
         if (retained != null) retained.rebind(realSaf, output, keys, realRun)
         onBackPressedDispatcher.addCallback(this, historyBack)
+        onBackPressedDispatcher.addCallback(this, searchBack)
         bindSinks()
         render()
     }
 
     @Suppress("DEPRECATION")
     override fun onRetainCustomNonConfigurationInstance(): Any = vm
+
+    override fun onResume() {
+        super.onResume()
+        // Stale-list fix: re-query off-main on every return to Home, preserving query.
+        if (currentScreen == R.layout.screen_sources) refreshHomeApps()
+    }
 
     override fun onDestroy() {
         // A3: only a genuine finish tears the retained VM down; a configuration
@@ -230,6 +265,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(applicationContext, R.string.history_update_rejected, Toast.LENGTH_SHORT).show()
         }
         historyBack.isEnabled = historyShown
+        searchBack.isEnabled = screen == R.layout.screen_sources
         if (screen != currentScreen) {
             // FIX 4: any screen change drops the form binding, so re-picking the same
             // source (or an installed set that changed in between) rebinds suggestions.
@@ -279,16 +315,9 @@ class MainActivity : AppCompatActivity() {
                 override fun onViewDetachedFromWindow(view: View) = Unit
             })
         }
+        if (screen != R.layout.screen_sources) homeSearchView = null
         when (screen) {
-            R.layout.screen_sources -> {
-                findViewById<Button>(R.id.btn_pick_file).setOnClickListener { vm.pickApkFile() }
-                findViewById<Button>(R.id.btn_choose_app).setOnClickListener { showInstalledApps() }
-                findViewById<Button>(R.id.btn_history).setOnClickListener {
-                    vm.showHistory = true
-                    vm.loadHistory()
-                }
-                findViewById<View>(R.id.btn_overflow).setOnClickListener { anchor -> showOverflow(anchor) }
-            }
+            R.layout.screen_sources -> wireHome()
             R.layout.screen_form -> {
                 findViewById<Button>(R.id.btn_confirm).setOnClickListener { confirmForm() }
                 findViewById<Button>(R.id.btn_cancel).setOnClickListener { vm.cancel() }
@@ -619,22 +648,94 @@ class MainActivity : AppCompatActivity() {
         is CloneArtifact.ApksArchive -> getString(R.string.apks_line, artifact.file.path, artifact.members.size)
     }
 
-    private fun showInstalledApps() {
-        InstalledAppPicker(this, vm.listInstalled()) { entry -> vm.chooseInstalled(entry) }.show()
+    private fun wireHome() {
+        val toolbar = findViewById<MaterialToolbar>(R.id.toolbar_sources)
+        toolbar.inflateMenu(R.menu.menu_home)
+        toolbar.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_history -> {
+                    vm.showHistory = true
+                    vm.loadHistory()
+                    true
+                }
+                R.id.action_key_backup -> {
+                    KeyBackupDialog.show(this, vm)
+                    true
+                }
+                // Council B3: first-use output-folder affordance (revoked-tree prompt path).
+                R.id.action_output_folder -> {
+                    vm.chooseOutputFolder()
+                    true
+                }
+                else -> false
+            }
+        }
+        val searchBar = findViewById<SearchBar>(R.id.search_bar_home)
+        val searchView = findViewById<SearchView>(R.id.search_view_home)
+        homeSearchView = searchView
+        searchView.setupWithSearchBar(searchBar)
+        searchView.editText.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(text: Editable?) {
+                val model = homeModel ?: return
+                model.query = text?.toString()?.trim().orEmpty()
+                bindHomeList(model)
+            }
+        })
+        findViewById<ChipGroup>(R.id.chip_group_source).setOnCheckedStateChangeListener { _, checkedIds ->
+            applyHomeMode(homeMode(checkedIds.firstOrNull() ?: R.id.chip_mode_apps))
+        }
+        // File cards launch the same SAF pick as the old pick-file button (all container kinds).
+        for (id in listOf(R.id.card_apk, R.id.card_xapk, R.id.card_apkm, R.id.card_apks)) {
+            findViewById<View>(id).setOnClickListener { vm.pickApkFile() }
+        }
+        val list = findViewById<ListView>(R.id.list_apps)
+        val adapter = HomeAppsAdapter(this).also { list.adapter = it }
+        homeAdapter = adapter
+        list.setOnItemClickListener { _, _, position, _ ->
+            val entry = homeModel?.select(position) ?: return@setOnItemClickListener
+            vm.chooseInstalled(entry)
+        }
+        applyHomeMode(HomeMode.Apps)
+        refreshHomeApps()
+        // D1: show the SearchView expanded on Idle WITHOUT focus or IME steal; the IME
+        // stays hidden until the user taps the SearchBar / edit text.
+        searchView.post {
+            homeSearchView?.show()
+            homeSearchView?.editText?.clearFocus()
+            homeSearchView?.clearFocus()
+        }
     }
 
-    private fun showOverflow(anchor: View) {
-        PopupMenu(this, anchor).apply {
-            menu.add(getString(R.string.key_backup)).setOnMenuItemClickListener {
-                KeyBackupDialog.show(this@MainActivity, vm)
-                true
-            }
-            // Council B3: first-use output-folder affordance, mirroring the key-backup entry.
-            menu.add(getString(R.string.output_folder)).setOnMenuItemClickListener {
-                vm.chooseOutputFolder()
-                true
-            }
-            show()
+    private fun applyHomeMode(mode: HomeMode) {
+        selectedHomeMode = mode
+        val apps = searchVisible(mode)
+        findViewById<View>(R.id.group_file_cards)?.visibility = if (apps) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.list_apps)?.visibility = if (apps) View.VISIBLE else View.GONE
+        if (!apps) findViewById<View>(R.id.txt_picker_empty)?.visibility = View.GONE
+        else bindHomeList(homeModel)
+    }
+
+    private fun bindHomeList(model: AppPickerModel?) {
+        val visible = model?.visible().orEmpty()
+        homeAdapter?.submit(visible)
+        val apps = searchVisible(selectedHomeMode)
+        val list = findViewById<ListView>(R.id.list_apps) ?: return
+        list.visibility = if (apps && visible.isNotEmpty()) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.txt_picker_empty)?.visibility =
+            if (apps && homeLoaded && visible.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /** Off-main re-query via the VM io seam; rebuilds the model preserving query + selection. */
+    private fun refreshHomeApps() {
+        lifecycleScope.launch {
+            val entries = withContext(vm.ioDispatcher) { vm.listInstalled() }
+            if (currentScreen != R.layout.screen_sources) return@launch
+            val refreshed = refreshedHomeModel(homeModel, entries)
+            homeModel = refreshed
+            homeLoaded = true
+            bindHomeList(refreshed)
         }
     }
 }
@@ -769,4 +870,75 @@ internal fun requestRoute(code: Int): RequestRoute = when (code) {
     SafSourceAdapter.REQUEST_PICK_APK -> RequestRoute.PickApk
     MainActivity.reinstallRequestCode -> RequestRoute.ReinstallConfirm
     else -> RequestRoute.Unknown
+}
+
+/** Task 9: home source mode chosen by the chip group. */
+internal enum class HomeMode { Apps, Files }
+
+/** Task 9: D1 back priority on Home (collapse the search before history back). */
+internal enum class HomeBackAction { CollapseSearch, HistoryBack, Default }
+
+internal fun homeMode(chipId: Int): HomeMode =
+    if (chipId == R.id.chip_mode_files) HomeMode.Files else HomeMode.Apps
+
+internal fun searchVisible(mode: HomeMode): Boolean = mode == HomeMode.Apps
+
+internal fun homeBackAction(searchShowing: Boolean, historyShown: Boolean): HomeBackAction = when {
+    searchShowing -> HomeBackAction.CollapseSearch
+    historyShown -> HomeBackAction.HistoryBack
+    else -> HomeBackAction.Default
+}
+
+/** Task 9: rebuild the picker model from a fresh query, preserving the current query. */
+internal fun refreshedHomeModel(previous: AppPickerModel?, entries: List<AppEntry>): AppPickerModel =
+    AppPickerModel(entries).apply { query = previous?.query.orEmpty() }
+
+/**
+ * Task 9: inline home app rows. Preserves the deleted dialog RowAdapter pattern:
+ * rows inflate lazily per position and icons load lazily, cached per package.
+ */
+internal class HomeAppsAdapter(private val context: Context) : BaseAdapter() {
+    private var items: List<AppEntry> = emptyList()
+    private val icons = mutableMapOf<String, Drawable>()
+
+    fun submit(newItems: List<AppEntry>) {
+        items = newItems
+        notifyDataSetChanged()
+    }
+
+    override fun getCount(): Int = items.size
+
+    override fun getItem(position: Int): AppEntry = items[position]
+
+    override fun getItemId(position: Int): Long = position.toLong()
+
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+        val view = convertView ?: LayoutInflater.from(parent.context).inflate(R.layout.row_installed_app, parent, false)
+        val entry = items[position]
+        view.findViewById<TextView>(R.id.txt_app_label).text = entry.label
+        view.findViewById<TextView>(R.id.txt_app_subtitle).text = entry.versionName?.let {
+            context.getString(R.string.app_subtitle_versioned, entry.packageName, it)
+        } ?: entry.packageName
+        view.findViewById<View>(R.id.txt_app_split_badge).visibility =
+            if (entry.isSplit) View.VISIBLE else View.GONE
+        view.findViewById<ImageView>(R.id.img_app_icon).apply {
+            if (background == null) {
+                background = GradientDrawable().apply {
+                    cornerRadius = 8 * context.resources.displayMetrics.density
+                    setColor(MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurfaceContainer))
+                }
+            }
+            setImageDrawable(iconFor(entry.packageName))
+        }
+        return view
+    }
+
+    private fun iconFor(packageName: String): Drawable {
+        icons[packageName]?.let { return it }
+        val pm = context.packageManager
+        val drawable = runCatching { pm.getApplicationIcon(packageName) }
+            .getOrElse { pm.defaultActivityIcon }
+        icons[packageName] = drawable
+        return drawable
+    }
 }
