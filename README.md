@@ -10,12 +10,14 @@
 
 | | | |
 |---|---|---|
-| ![App picker](screenshots/app-picker.png) <br>App picker | ![App picker, landscape, 200% font](screenshots/app-picker-landscape-font200.png) <br>App picker, landscape, 200% font | ![Clone form](screenshots/form.png) <br>Clone form |
-| ![Clone form, 200% font](screenshots/form-font200.png) <br>Clone form, 200% font | ![Cloning in progress](screenshots/form-running.png) <br>Cloning in progress | ![Cloning in progress, landscape](screenshots/form-running-landscape.png) <br>Cloning in progress, landscape |
-| ![Sources](screenshots/sources.png) <br>Sources | ![Sources, 200% font](screenshots/sources-font200.png) <br>Sources, 200% font | ![Clone history](screenshots/history.png) <br>Clone history |
-| ![History, empty state](screenshots/history-empty.png) <br>History, empty state | ![History, 200% font](screenshots/history-font200.png) <br>History, 200% font | ![Key backup](screenshots/key-backup.png) <br>Key backup |
-| ![Key backup export](screenshots/key-backup-export.png) <br>Key backup export | ![Picker, no match](screenshots/picker-no-match.png) <br>Picker, no match | ![Result, success](screenshots/result-done.png) <br>Result, success |
-| ![Result, failure](screenshots/result-failed.png) <br>Result, failure | ![Result, 200% font](screenshots/result-font200.png) <br>Result, 200% font | ![Installing](screenshots/result-installing.png) <br>Installing |
+| ![Home, installed apps](screenshots/home.png) <br>Home, installed apps | ![Home, file cards](screenshots/home-files.png) <br>Home, file cards | ![Home, no match](screenshots/home-no-match.png) <br>Home, no match |
+| ![Clone form](screenshots/form.png) <br>Clone form | ![Cloning in progress](screenshots/form-running.png) <br>Cloning in progress | ![Result, success](screenshots/result-done.png) <br>Result, success |
+| ![Result, failure](screenshots/result-failed.png) <br>Result, failure | ![Installing](screenshots/result-installing.png) <br>Installing | ![Clone history](screenshots/history.png) <br>Clone history |
+| ![History, selection](screenshots/history-selected.png) <br>History, selection | ![History, empty state](screenshots/history-empty.png) <br>History, empty state | ![Key backup](screenshots/key-backup.png) <br>Key backup |
+| ![Key backup export](screenshots/key-backup-export.png) <br>Key backup export | ![Home, 200% font](screenshots/home-font200.png) <br>Home, 200% font | ![Clone form, 200% font](screenshots/form-font200.png) <br>Clone form, 200% font |
+| ![History, 200% font](screenshots/history-font200.png) <br>History, 200% font | ![Result, 200% font](screenshots/result-font200.png) <br>Result, 200% font | ![Key backup, 200% font](screenshots/key-backup-font200.png) <br>Key backup, 200% font |
+| ![Home, landscape, 200% font](screenshots/home-landscape-font200.png) <br>Home, landscape, 200% font | ![Clone form, landscape](screenshots/form-landscape.png) <br>Clone form, landscape | ![History, landscape](screenshots/history-landscape.png) <br>History, landscape |
+| ![Result, landscape](screenshots/result-landscape.png) <br>Result, landscape | | |
 
 clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity, rebuilds each member with correct alignment, re-signs everything with a persistent key, and hands you a installable clone under a new package name. No server, no account, no network.
 
@@ -28,7 +30,7 @@ clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity,
 - **Install-ready output**: every member is rebuilt (16 KiB `.so` / 4-byte `resources.arsc` alignment), signed (v2 + v3, plus v1 when needed), and verified before Install, Export or Keep is offered
 - **Re-installable exports**: keep or export clones as flat `.apks` archives that reinstall unchanged (and install in [SAI](https://github.com/Aefyr/SAI))
 - **Lightweight**: Kotlin + coroutines, Material Components `1.14.0` + AppCompat `1.8.0` with their required AndroidX closure, and AOSP `apksig` + `apkzlib` runtime closures only
-- **Dark-only Material 3 UI**: completed M3 token styling (color, type, shapes, spacing), an install-pending spinner and a result status banner, verified at 200% font scale and in landscape; auto-suggested names (`com.foo` -> `com.foo2`, "Photos 2") and a keep-screen-on progress screen
+- **Dark-only Material 3 UI, redesigned from scratch in v1.5**: search-bar home with mode chips and an inline app list, a clone-form summary card with auto-suggested names and inline validation, a truthful six-step pipeline visualization, tonal result and structured error cards, history rows with status pills for install and update states (plain-text labels when there is nothing to act on), and security-card key backup; verified at 200% font scale and in landscape, and property-checked by four gated Tear models
 
 ## How it works
 
@@ -78,6 +80,6 @@ The debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it w
 
 ## Status
 
-v1.4 (in delivery). Feature set: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, launcher-entry label rewriting (cloned apps show the custom name in the launcher, matching App info), clone history screen with real-time search (clear button, no-match state), sorting (recent / oldest / name A-Z / Z-A / install status), one-tap reinstall of uninstalled clones from stored private artifacts (PackageInstaller confirmation included, missing-file notice, accurate status refresh after install or cancel), multi-select deletion and clear-all with stored-file cleanup, dark-only Material 3 UI with status pills, install-pending spinner and result status banner, hardened key-backup rotation, device gate + delivery evidence.
+v1.5. Feature set: full clone pipeline (read, validate, patch, rebuild, sign, verify), Install / Export / Keep, installed-app and split cloning, `.apks` export verified against SAI 4.5, launcher-entry label rewriting (cloned apps show the custom name in the launcher, matching App info), clone history screen with real-time search (clear button, no-match state), sorting (recent / oldest / name A-Z / Z-A / install status), one-tap reinstall of uninstalled clones from stored private artifacts (PackageInstaller confirmation included, missing-file notice, accurate status refresh after install or cancel), multi-select deletion and clear-all with stored-file cleanup, dark-only Material 3 UI redesigned screen by screen (search-bar home, chip source modes, app cards with live refresh, form summary card with output directory and inline validation, six-step pipeline visualization, tonal result hero and structured error cards, history status pills, security-card key backup), uniquely named stored artifacts (same-label clones can no longer overwrite each other), hardened key-backup rotation, device gate + delivery evidence.
 
 Not implemented: OBB expansion files, encrypted APKM, `permission-tree` apps, split merging, Play distribution, light theme, history backfill for clones created before v1.1 (older clones appear in history only after their next run).
