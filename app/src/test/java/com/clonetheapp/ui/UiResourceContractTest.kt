@@ -559,10 +559,41 @@ class UiResourceContractTest {
             assertEquals("$id must escape the 320dp M3 cap", "@null", byId("layout/screen_form.xml", id).getAttributeNS(android, "maxWidth"))
         }
         assertEquals("@drawable/history_row_bg", views("layout/row_history.xml").first().getAttributeNS(android, "background"))
+        val rowBg = File(resDir, "drawable/history_row_bg.xml").readText()
+        assertTrue("history_row_bg must use concrete colors only", !rowBg.contains("?attr"))
+        assertTrue("history_row_bg default card state is surface_container", rowBg.contains("@color/surface_container"))
+        assertTrue("history_row_bg activated card state is secondary_container", rowBg.contains("@color/secondary_container"))
+        val headerScroll = views("layout/screen_history.xml").firstOrNull { it.tagName.endsWith("NestedScrollView") }
+        assertTrue("screen_history header must sit in a NestedScrollView", headerScroll != null)
+        val headerIds = headerScroll!!.getElementsByTagName("*").let { nodes ->
+            (0 until nodes.length).mapNotNull { index ->
+                (nodes.item(index) as org.w3c.dom.Element)
+                    .getAttributeNS(android, "id").removePrefix("@+id/").takeIf { it.isNotEmpty() }
+            }.toSet()
+        }
+        assertTrue(
+            "header scroll wraps back, clear, search and sort controls",
+            headerIds.containsAll(setOf("btn_history_back", "btn_history_clear", "inp_history_search", "spr_history_sort")),
+        )
+        val pill = byId("layout/row_history.xml", "txt_history_status")
+        assertEquals("status pill must wrap at 200% font (no maxLines cap)", "", pill.getAttributeNS(android, "maxLines"))
+        assertEquals("status pill must wrap instead of ellipsizing", "", pill.getAttributeNS(android, "ellipsize"))
+        assertEquals(
+            "btn_history_update must keep 48dp width",
+            "48dp",
+            byId("layout/row_history.xml", "btn_history_update").getAttributeNS(android, "minWidth"),
+        )
         val list = byId("layout/screen_history.xml", "list_history")
-        assertEquals("?attr/colorSurfaceContainer", list.getAttributeNS(android, "background"))
-        assertEquals("@color/outline_variant", list.getAttributeNS(android, "divider"))
-        assertEquals("1dp", list.getAttributeNS(android, "dividerHeight"))
+        assertEquals("?attr/colorSurface", list.getAttributeNS(android, "background"))
+        assertEquals("0dp", list.getAttributeNS(android, "dividerHeight"))
+        val adapter = sequenceOf(
+            File("src/main/java/com/clonetheapp/ui/HistoryAdapter.kt"),
+            File("app/src/main/java/com/clonetheapp/ui/HistoryAdapter.kt"),
+        ).firstOrNull { it.isFile }
+        assertTrue("HistoryAdapter.kt must exist for the pill binding scan", adapter != null)
+        val adapterText = adapter!!.readText()
+        assertTrue("adapter pill text color must come from statusPillTextAttr", adapterText.contains("statusPillTextAttr"))
+        assertTrue("adapter pill tint must come from statusPillAttr", adapterText.contains("statusPillAttr"))
         assertTrue("screen_sources colors must go through ?attr only", !File(resDir, "layout/screen_sources.xml").readText().contains("@color/"))
     }
 

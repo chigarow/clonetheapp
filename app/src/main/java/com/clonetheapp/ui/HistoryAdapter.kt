@@ -45,15 +45,11 @@ class HistoryAdapter(
         val statusView = view.findViewById<TextView>(R.id.txt_history_status)
         statusView.text = statusLine(row.status)
         val pillAttr = statusPillAttr(row.status)
-        if (pillAttr != null) {
+        val pillTextAttr = statusPillTextAttr(row.status)
+        if (pillAttr != null && pillTextAttr != null) {
             statusView.background = ContextCompat.getDrawable(context, R.drawable.bg_status_pill)?.mutate()
             statusView.backgroundTintList = ColorStateList.valueOf(MaterialColors.getColor(statusView, pillAttr))
-            val onAttr = if (pillAttr == com.google.android.material.R.attr.colorPrimaryContainer) {
-                com.google.android.material.R.attr.colorOnPrimaryContainer
-            } else {
-                com.google.android.material.R.attr.colorOnSecondaryContainer
-            }
-            statusView.setTextColor(MaterialColors.getColor(statusView, onAttr))
+            statusView.setTextColor(MaterialColors.getColor(statusView, pillTextAttr))
         } else {
             statusView.background = null
             statusView.backgroundTintList = null

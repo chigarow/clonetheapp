@@ -240,8 +240,11 @@ class HistoryRowModelTest {
         )
     }
 
-    @Test fun `status pill attr for up to date is null`() {
-        assertNull(statusPillAttr(HistoryStatus.UpToDate))
+    @Test fun `status pill attr for up to date is surface variant`() {
+        assertEquals(
+            com.google.android.material.R.attr.colorSurfaceVariant,
+            statusPillAttr(HistoryStatus.UpToDate),
+        )
     }
 
     @Test fun `status pill attr for source missing is null`() {
@@ -250,6 +253,35 @@ class HistoryRowModelTest {
 
     @Test fun `status pill attr for not updatable is null`() {
         assertNull(statusPillAttr(HistoryStatus.NotUpdatable))
+    }
+
+    @Test fun `status pill text attr for update available is on primary container`() {
+        assertEquals(
+            com.google.android.material.R.attr.colorOnPrimaryContainer,
+            statusPillTextAttr(HistoryStatus.UpdateAvailable),
+        )
+    }
+
+    @Test fun `status pill text attr for up to date is on surface variant`() {
+        assertEquals(
+            com.google.android.material.R.attr.colorOnSurfaceVariant,
+            statusPillTextAttr(HistoryStatus.UpToDate),
+        )
+    }
+
+    @Test fun `status pill text attr for not installed is on secondary container`() {
+        assertEquals(
+            com.google.android.material.R.attr.colorOnSecondaryContainer,
+            statusPillTextAttr(HistoryStatus.NotInstalled),
+        )
+    }
+
+    @Test fun `status pill text attr for source missing is null`() {
+        assertNull(statusPillTextAttr(HistoryStatus.SourceMissing))
+    }
+
+    @Test fun `status pill text attr for not updatable is null`() {
+        assertNull(statusPillTextAttr(HistoryStatus.NotUpdatable))
     }
 
     @Test fun `entries keep their store order`() {

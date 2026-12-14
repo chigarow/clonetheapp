@@ -50,6 +50,15 @@ fun buildRows(
 fun statusPillAttr(status: HistoryStatus): Int? = when (status) {
     HistoryStatus.NotInstalled -> com.google.android.material.R.attr.colorSecondaryContainer
     HistoryStatus.UpdateAvailable -> com.google.android.material.R.attr.colorPrimaryContainer
+    HistoryStatus.UpToDate -> com.google.android.material.R.attr.colorSurfaceVariant
+    else -> null
+}
+
+/** On-color pill text attr paired with [statusPillAttr], or null for plain statuses. */
+fun statusPillTextAttr(status: HistoryStatus): Int? = when (status) {
+    HistoryStatus.UpdateAvailable -> com.google.android.material.R.attr.colorOnPrimaryContainer
+    HistoryStatus.NotInstalled -> com.google.android.material.R.attr.colorOnSecondaryContainer
+    HistoryStatus.UpToDate -> com.google.android.material.R.attr.colorOnSurfaceVariant
     else -> null
 }
 
