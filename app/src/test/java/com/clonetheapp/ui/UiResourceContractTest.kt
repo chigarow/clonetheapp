@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.pow
 
 /**
  * Config check (labeled as such, not behavior RED): pins the dark palette and
@@ -18,6 +19,37 @@ class UiResourceContractTest {
         .first { it.isDirectory }
 
     private fun values(name: String): String = File(resDir, "values/$name").readText()
+
+    /** Every layout directory (base plus config variants). */
+    private val layoutDirs: List<File>
+        get() = resDir.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("layout") }
+
+    private fun idsIn(file: File): Set<String> {
+        val android = "http://schemas.android.com/apk/res/android"
+        val elements = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            .apply { isNamespaceAware = true }.newDocumentBuilder()
+            .parse(file).getElementsByTagName("*")
+        return (0 until elements.length).mapNotNull { index ->
+            (elements.item(index) as org.w3c.dom.Element).getAttributeNS(android, "id")
+                .takeIf { it.startsWith("@+id/") || it.startsWith("@id/") }
+                ?.substringAfter('/')
+        }.toSet()
+    }
+
+    private fun relativeLuminance(hex: String): Double {
+        val channels = hex.removePrefix("#").also { assertEquals("expected #RRGGBB: $hex", 6, it.length) }
+            .chunked(2).map { channel ->
+                val c = channel.toInt(16) / 255.0
+                if (c <= 0.03928) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+            }
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+    }
+
+    private fun assertContrast(fgHex: String, bgHex: String, minRatio: Double) {
+        val (lighter, darker) = listOf(relativeLuminance(fgHex), relativeLuminance(bgHex)).sortedDescending()
+        val ratio = (lighter + 0.05) / (darker + 0.05)
+        assertTrue("$fgHex on $bgHex is %.2f:1, need $minRatio:1".format(ratio), ratio >= minRatio)
+    }
 
     @Test fun `error code count is pinned at 42`() {
         assertEquals(42, ErrorCode.entries.size)
@@ -104,7 +136,9 @@ class UiResourceContractTest {
 
     @Test fun `pinned layout IDs remain present`() {
         val inventory = mapOf(
-            "screen_sources" to setOf("txt_sources_title", "txt_sources_hint", "btn_pick_file", "btn_choose_app", "btn_overflow"),
+            "screen_sources" to setOf("txt_sources_title", "txt_sources_hint", "btn_pick_file", "btn_choose_app", "btn_overflow", "btn_history"),
+            "screen_history" to setOf("btn_history_back", "txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
+            "row_history" to setOf("txt_history_label", "txt_history_subtitle", "txt_history_status", "btn_history_update"),
             "screen_form" to setOf("txt_form_title", "form_panel", "txt_source_name", "txt_source_pkg", "edt_package", "edt_label", "chk_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run"),
             "screen_result" to setOf("txt_result_title", "txt_result_artifact", "txt_result_block", "txt_result_storage", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
             "dialog_key_backup" to setOf("edt_export_passphrase", "btn_export_key", "edt_import_passphrase", "btn_import_key"),
@@ -124,6 +158,28 @@ class UiResourceContractTest {
             }.toSet()
             assertTrue("$layout missing IDs: ${pinned - actual}", actual.containsAll(pinned))
         }
+    }
+
+    @Test fun `layout IDs are scoped to one base layout`() {
+        val owners = mutableMapOf<String, MutableSet<String>>()
+        for (file in layoutDirs.flatMap { dir -> dir.listFiles().orEmpty().filter { it.extension == "xml" } }) {
+            for (id in idsIn(file)) owners.getOrPut(id) { mutableSetOf() }.add(file.nameWithoutExtension)
+        }
+        val clashes = owners.filterValues { it.size > 1 }
+        assertTrue("IDs shared across base layouts: $clashes", clashes.isEmpty())
+    }
+
+    @Test fun `layouts contain no literal hex colors`() {
+        val literalHex = Regex("android:(textColor|background|tint)=\"#")
+        for (file in layoutDirs.flatMap { dir -> dir.listFiles().orEmpty().filter { it.extension == "xml" } }) {
+            val hit = literalHex.find(file.readText())
+            assertTrue("${file.path} uses a literal hex color: ${hit?.value}", hit == null)
+        }
+    }
+
+    @Test fun `contrast helper matches WCAG reference pairs`() {
+        assertContrast("#FFFFFF", "#000000", 21.0)
+        assertContrast("#000000", "#FFFFFF", 21.0)
     }
 
     @Test fun `log terminal panel starts gone and joins both host screens`() {
