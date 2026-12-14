@@ -212,6 +212,31 @@ class UiResourceContractTest {
         assertContrast("#000000", "#FFFFFF", 21.0)
     }
 
+    @Test fun `form progress indicator contrasts with outline variant track`() {
+        assertContrast("#2DD4BE", "#3A4450", 3.0)
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        val android = "http://schemas.android.com/apk/res/android"
+        val app = "http://schemas.android.com/apk/res-auto"
+        fun elements(file: File) = parser.parse(file).getElementsByTagName("*").let { nodes ->
+            (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }
+        }
+        val formBar = elements(File(resDir, "layout/screen_form.xml"))
+            .first { it.getAttributeNS(android, "id") == "@+id/progress_bar" }
+        assertEquals("progress_bar track must be colorOutlineVariant",
+            "?attr/colorOutlineVariant", formBar.getAttributeNS(app, "trackColor"))
+        val terminalText = elements(File(resDir, "layout/view_log_terminal_panel.xml"))
+            .first { it.getAttributeNS(android, "id") == "@+id/log_terminal" }
+        assertEquals("log terminal text must be colorOnSurface",
+            "?attr/colorOnSurface", terminalText.getAttributeNS(android, "textColor"))
+        val shape = elements(File(resDir, "drawable/bg_log_terminal.xml"))
+        assertEquals("?attr/colorSurfaceContainerLow",
+            shape.first { it.tagName == "solid" }.getAttributeNS(android, "color"))
+        assertEquals("?attr/colorOutlineVariant",
+            shape.first { it.tagName == "stroke" }.getAttributeNS(android, "color"))
+        assertEquals("12dp", shape.first { it.tagName == "corners" }.getAttributeNS(android, "radius"))
+    }
+
     @Test fun `log terminal panel starts gone and joins both host screens`() {
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder()
