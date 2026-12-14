@@ -84,8 +84,17 @@ class UiResourceContractTest {
             "colorOnSecondaryContainer" to ("on_secondary_container" to "#E8D3FF"),
             "colorSurface" to ("background" to "#0B0F14"),
             "colorOnSurface" to ("on_surface" to "#E6EAF0"),
+            "colorSurfaceDim" to ("surface_dim" to "#07090C"),
+            "colorSurfaceBright" to ("surface_bright" to "#343E4B"),
+            "colorSurfaceContainerLowest" to ("surface_container_lowest" to "#0A0E13"),
+            "colorSurfaceContainerLow" to ("surface_container_low" to "#161D25"),
             "colorSurfaceContainer" to ("surface_container" to "#1C2430"),
             "colorSurfaceContainerHigh" to ("surface_container_high" to "#232C39"),
+            "colorSurfaceContainerHighest" to ("surface_container_highest" to "#2A3441"),
+            "colorSurfaceVariant" to ("surface_variant" to "#3A4450"),
+            "colorSurfaceInverse" to ("surface_inverse" to "#E6EAF0"),
+            "colorOnSurfaceInverse" to ("on_surface_inverse" to "#0B0F14"),
+            "colorOnBackground" to ("on_background" to "#E6EAF0"),
             "colorOnSurfaceVariant" to ("on_surface_variant" to "#9AA6B2"),
             "colorOutline" to ("outline" to "#6E7A86"),
             "colorOutlineVariant" to ("outline_variant" to "#3A4450"),
@@ -110,7 +119,7 @@ class UiResourceContractTest {
         }
     }
 
-    @Test fun `legacy widgets and dialogs use dark contrast roles`() {
+    @Test fun `app theme keeps dark contrast roles`() {
         val theme = values("themes.xml")
         fun style(name: String) = Regex("""<style name="$name"[^>]*>(.*?)</style>""", RegexOption.DOT_MATCHES_ALL)
             .find(theme)?.groupValues?.get(1) ?: error("Missing style $name")
@@ -118,20 +127,41 @@ class UiResourceContractTest {
             assertTrue("$styleName must map $attribute to $value",
                 style(styleName).contains("""<item name="$attribute">$value</item>"""))
         }
-        for (name in listOf("AppTheme", "AppTheme.FrameworkDialog")) {
-            maps(name, "android:textColorPrimary", "@color/on_surface")
-            maps(name, "android:textColorSecondary", "@color/on_surface_variant")
-            maps(name, "android:textColorHint", "@color/on_surface_variant")
-            maps(name, "android:windowLightNavigationBar", "false")
-            maps(name, "android:navigationBarColor", "@color/background")
-        }
+        maps("AppTheme", "android:textColorPrimary", "@color/on_surface")
+        maps("AppTheme", "android:textColorSecondary", "@color/on_surface_variant")
+        maps("AppTheme", "android:textColorHint", "@color/on_surface_variant")
+        maps("AppTheme", "android:windowLightNavigationBar", "false")
+        maps("AppTheme", "android:navigationBarColor", "@color/background")
         maps("AppTheme", "android:borderlessButtonStyle", "@style/AppTextButton")
         maps("AppTheme", "borderlessButtonStyle", "@style/AppTextButton")
-        maps("AppTheme", "android:alertDialogTheme", "@style/AppTheme.FrameworkDialog")
         maps("AppTextButton", "android:textColor", "@color/on_surface")
-        maps("AppTheme.FrameworkDialog", "android:colorBackground", "@color/surface_container_high")
-        maps("AppTheme.FrameworkDialog", "android:buttonBarButtonStyle", "@style/AppFrameworkTextButton")
-        maps("AppFrameworkTextButton", "android:textColor", "@color/on_surface")
+    }
+
+    @Test fun `dead framework dialog styles stay deleted`() {
+        val theme = values("themes.xml")
+        for (name in listOf("AppTheme.FrameworkDialog", "AppFrameworkTextButton")) {
+            assertTrue("style $name must stay deleted", !theme.contains("""<style name="$name""""))
+            assertTrue("nothing may reference $name", !theme.contains("@style/$name"))
+        }
+        assertTrue("AppTheme must not set android:alertDialogTheme",
+            !theme.contains("""<item name="android:alertDialogTheme">"""))
+    }
+
+    @Test fun `theme pins medium and extra large corner sizes`() {
+        val theme = values("themes.xml")
+        val styles = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            .newDocumentBuilder().parse(File(resDir, "values/themes.xml")).getElementsByTagName("style")
+        val appTheme = (0 until styles.length).map { styles.item(it) as org.w3c.dom.Element }
+            .first { it.getAttribute("name") == "AppTheme" }
+        val items = appTheme.getElementsByTagName("item")
+        val itemsByName = (0 until items.length).map { items.item(it) as org.w3c.dom.Element }
+            .associate { it.getAttribute("name") to it.textContent.trim() }
+        assertEquals("cards use CornerMedium", "12dp", itemsByName["shapeCornerSizeMedium"])
+        assertEquals("dialogs use CornerExtraLarge", "28dp", itemsByName["shapeCornerSizeExtraLarge"])
+        for (name in listOf("shapeAppearanceSmallComponent", "shapeAppearanceLargeComponent")) {
+            assertTrue("$name must stay inherited from Material",
+                !theme.contains("""<item name="$name">"""))
+        }
     }
 
     @Test fun `pinned layout IDs remain present`() {

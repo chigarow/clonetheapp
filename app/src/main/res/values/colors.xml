@@ -11,8 +11,17 @@
     <color name="secondary_container">#4C2A73</color>
     <color name="on_secondary_container">#E8D3FF</color>
     <color name="on_surface">#E6EAF0</color>
+    <color name="surface_dim">#07090C</color> <!-- neutral tone 3 -->
+    <color name="surface_bright">#343E4B</color> <!-- neutral tone 24 -->
+    <color name="surface_container_lowest">#0A0E13</color> <!-- neutral tone 4 -->
+    <color name="surface_container_low">#161D25</color> <!-- neutral tone 10 -->
     <color name="surface_container">#1C2430</color>
     <color name="surface_container_high">#232C39</color>
+    <color name="surface_container_highest">#2A3441</color> <!-- neutral tone 22 -->
+    <color name="surface_variant">#3A4450</color> <!-- neutral tone 28, same as outline_variant -->
+    <color name="surface_inverse">#E6EAF0</color> <!-- neutral tone 93, same as on_surface -->
+    <color name="on_surface_inverse">#0B0F14</color> <!-- neutral tone 4, same as background -->
+    <color name="on_background">#E6EAF0</color> <!-- neutral tone 93, same as on_surface -->
     <color name="on_surface_variant">#9AA6B2</color>
     <color name="outline">#6E7A86</color>
     <color name="outline_variant">#3A4450</color>
