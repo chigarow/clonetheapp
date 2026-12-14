@@ -224,7 +224,7 @@ class CloneStateMachineModel : TearTest<CloneModelState> {
 
 /** Host entry point: dials tear at args[0] with token args[1], or serves on the tear channel. */
 fun main(args: Array<String>) {
-    val models = listOf(CloneStateMachineModel(), InstallEpisodeModel())
+    val models = listOf(CloneStateMachineModel(), InstallEpisodeModel(), HistoryStoreModel())
     val target = args.firstOrNull() ?: System.getenv("TEAR_SOCKET")
     if (target != null) {
         connectAndServe(models, target, token = args.getOrNull(1))
