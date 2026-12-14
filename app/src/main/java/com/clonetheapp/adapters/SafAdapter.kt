@@ -56,9 +56,19 @@ fun sanitizeDisplayName(raw: String): String {
     val noDotSegments = noControls.replace("..", "")
     val name = noDotSegments.trim(' ', '.').ifEmpty { "picked.apk" }
     val budget = 255 - 42 // "pick-" (5) + uuid (36) + '-' (1)
-    var out = name
-    while (out.toByteArray(Charsets.UTF_8).size > budget) out = out.dropLast(1)
-    return out
+    val out = StringBuilder(minOf(name.length, budget))
+    var used = 0
+    var index = 0
+    while (index < name.length) {
+        val codePoint = name.codePointAt(index)
+        val char = String(Character.toChars(codePoint))
+        val bytes = char.toByteArray(Charsets.UTF_8).size
+        if (used + bytes > budget) break
+        out.append(char)
+        used += bytes
+        index += Character.charCount(codePoint)
+    }
+    return out.toString()
 }
 
 /**

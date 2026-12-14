@@ -36,6 +36,22 @@ class SanitizeDisplayNameTest {
         )
     }
 
+    @Test(timeout = 500)
+    fun `oversized hostile display name completes and truncates`() {
+        val clean = sanitizeDisplayName("a".repeat(100_000))
+        assertEquals("a".repeat(213), clean)
+    }
+
+    @Test
+    fun `emoji at the budget edge is excluded whole with no lone surrogate`() {
+        // 210 ASCII bytes leave 3 bytes of the 213-byte budget; the 4-byte
+        // emoji must be dropped whole, never split into a lone surrogate.
+        val clean = sanitizeDisplayName("a".repeat(210) + "\uD83D\uDE00" + "b")
+        assertEquals("a".repeat(210), clean)
+        assertTrue(clean.toByteArray(Charsets.UTF_8).size <= 213)
+        assertFalse(clean.any { it.isHighSurrogate() || it.isLowSurrogate() })
+    }
+
     @Test
     fun `ordinary names pass through unchanged`() {
         assertEquals("Photos.apk", sanitizeDisplayName("Photos.apk"))
