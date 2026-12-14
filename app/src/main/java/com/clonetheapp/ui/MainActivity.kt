@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -493,13 +494,14 @@ class MainActivity : AppCompatActivity() {
             is CloneState.FormConfirmed -> {
                 form.visibility = View.GONE
                 progress.visibility = View.VISIBLE
-                bindProgress(0, getString(R.string.running))
+                // The localized initial phase is step 0 (Read).
+                bindProgress(0, getString(R.string.running), 0)
                 bindRunLog()
             }
             is CloneState.Running -> {
                 form.visibility = View.GONE
                 progress.visibility = View.VISIBLE
-                bindProgress(state.progressPct, state.stage)
+                bindProgress(state.progressPct, state.stage, CloneViewModel.stageIndex(state.stage))
                 bindRunLog()
             }
             else -> Unit
@@ -565,13 +567,39 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun bindProgress(pct: Int, stage: String) {
+    private fun bindProgress(pct: Int, stage: String, currentStep: Int) {
         findViewById<ProgressBar>(R.id.progress_bar).apply {
             isIndeterminate = false
             max = 100
             progress = pct
         }
         findViewById<TextView>(R.id.txt_stage).text = getString(R.string.stage_line, stage, pct)
+        bindSteps(currentStep)
+    }
+
+    /** Task 11: done steps tint primary, current is bold on-surface, todo stays variant. */
+    private fun bindSteps(currentStep: Int) {
+        val labels = resources.getStringArray(R.array.pipeline_steps)
+        val ids = intArrayOf(
+            R.id.txt_step_0, R.id.txt_step_1, R.id.txt_step_2,
+            R.id.txt_step_3, R.id.txt_step_4, R.id.txt_step_5,
+        )
+        ids.forEachIndexed { index, id ->
+            findViewById<TextView>(id).apply {
+                text = labels.getOrNull(index).orEmpty()
+                setTextColor(
+                    MaterialColors.getColor(
+                        this,
+                        when {
+                            index < currentStep -> androidx.appcompat.R.attr.colorPrimary
+                            index == currentStep -> com.google.android.material.R.attr.colorOnSurface
+                            else -> com.google.android.material.R.attr.colorOnSurfaceVariant
+                        },
+                    ),
+                )
+                setTypeface(typeface, if (index == currentStep) Typeface.BOLD else Typeface.NORMAL)
+            }
+        }
     }
 
     private fun confirmForm() {

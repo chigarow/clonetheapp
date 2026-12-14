@@ -2461,6 +2461,27 @@ class CloneViewModelTest {
         assertEquals(listOf("OPEN", "PATCH", "CHECK", "KEYS"), steps.map { it.stage })
     }
 
+    @Test fun `stageIndex maps all nine pipeline stages to six steps and clamps unknown to read`() {
+        val expected = mapOf(
+            PipelineStage.OPEN to 0,
+            PipelineStage.MANIFESTS to 0,
+            PipelineStage.PLAN to 1,
+            PipelineStage.PATCH to 2,
+            PipelineStage.REBUILD to 3,
+            PipelineStage.CHECK to 4,
+            PipelineStage.KEYS to 5,
+            PipelineStage.SIGN to 5,
+            PipelineStage.PUBLISH to 5,
+        )
+        assertEquals(9, PipelineStage.entries.size)
+        assertEquals(9, expected.size)
+        for ((stage, step) in expected) assertEquals("$stage maps to step $step", step, CloneViewModel.stageIndex(stage))
+        assertEquals("localized initial phase clamps to step 0", 0, CloneViewModel.stageIndex("Cloning"))
+        assertEquals("unknown stage clamps to step 0", 0, CloneViewModel.stageIndex("NOPE"))
+        assertEquals("null stage clamps to step 0", 0, CloneViewModel.stageIndex(null as String?))
+        assertEquals("enum name resolves to its step", 5, CloneViewModel.stageIndex("SIGN"))
+    }
+
     // --- Reinstall from stored private artifacts ---
 
     private fun reinstallEntry(clone: String = "com.foo2", artifactFile: String?) = HistoryEntry(

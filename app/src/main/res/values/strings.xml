@@ -86,6 +86,14 @@
     <string name="storage_folder_revoked_hint">Access to the chosen clone storage folder was revoked. Local clones were saved; choose the folder again to keep mirroring there.</string>
     <string name="choose_again">Choose again</string>
     <string name="stage_cloning">Cloning</string>
+    <string-array name="pipeline_steps">
+        <item>Read</item>
+        <item>Validate</item>
+        <item>Patch</item>
+        <item>Rebuild</item>
+        <item>Verify</item>
+        <item>Sign</item>
+    </string-array>
     <string name="nav_history">History</string>
     <string name="history_empty">No clones yet.</string>
     <string name="history_loading">Loading…</string>

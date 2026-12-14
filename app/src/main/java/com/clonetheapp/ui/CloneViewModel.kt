@@ -1245,6 +1245,20 @@ class CloneViewModel(
             PipelineStage.SIGN -> 90
             PipelineStage.PUBLISH -> 95
         }
+
+        /** Task 11 (D10): pipeline stage to the 0..5 step shown on the progress panel. */
+        internal fun stageIndex(stage: PipelineStage): Int = when (stage) {
+            PipelineStage.OPEN, PipelineStage.MANIFESTS -> 0
+            PipelineStage.PLAN -> 1
+            PipelineStage.PATCH -> 2
+            PipelineStage.REBUILD -> 3
+            PipelineStage.CHECK -> 4
+            PipelineStage.KEYS, PipelineStage.SIGN, PipelineStage.PUBLISH -> 5
+        }
+
+        /** Running.stage is a String: an enum name resolves, anything else (the localized initial phase) clamps to step 0. */
+        internal fun stageIndex(stage: String?): Int =
+            stage?.let { name -> runCatching { PipelineStage.valueOf(name) }.getOrNull() }?.let { stageIndex(it) } ?: 0
     }
 }
 

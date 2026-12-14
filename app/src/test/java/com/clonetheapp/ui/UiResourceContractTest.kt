@@ -272,7 +272,7 @@ class UiResourceContractTest {
             "screen_sources" to setOf("toolbar_sources", "search_bar_home", "search_view_home", "chip_group_source", "chip_mode_apps", "chip_mode_files", "group_file_cards", "card_apk", "card_xapk", "card_apkm", "card_apks", "list_apps", "txt_picker_empty"),
             "screen_history" to setOf("btn_history_back", "txt_history_title", "btn_history_clear", "list_history", "txt_history_empty"),
             "row_history" to setOf("txt_history_label", "txt_history_subtitle", "txt_history_status", "btn_history_update"),
-            "screen_form" to setOf("txt_form_title", "form_panel", "card_source_summary", "txt_source_name", "txt_source_pkg", "txt_output_dir", "edt_package", "chip_suggest_package", "edt_label", "chip_suggest_label", "swt_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run"),
+            "screen_form" to setOf("txt_form_title", "form_panel", "card_source_summary", "txt_source_name", "txt_source_pkg", "txt_output_dir", "edt_package", "chip_suggest_package", "edt_label", "chip_suggest_label", "swt_keep_label", "txt_form_error", "btn_confirm", "btn_cancel", "progress_panel", "progress_bar", "txt_stage", "btn_cancel_run", "steps_pipeline", "txt_step_0", "txt_step_1", "txt_step_2", "txt_step_3", "txt_step_4", "txt_step_5"),
             "screen_result" to setOf("banner_result_state", "img_result_state", "txt_result_title", "txt_result_artifact", "txt_result_block", "txt_result_storage", "progress_install", "btn_install", "btn_keep", "btn_export", "btn_new_clone"),
             "dialog_key_backup" to setOf("edt_export_passphrase", "btn_export_key", "edt_import_passphrase", "btn_import_key"),
             "row_installed_app" to setOf("img_app_icon", "txt_app_label", "txt_app_subtitle", "txt_app_split_badge"),
@@ -337,6 +337,38 @@ class UiResourceContractTest {
         assertEquals("@color/outline_variant",
             shape.first { it.tagName == "stroke" }.getAttributeNS(android, "color"))
         assertEquals("12dp", shape.first { it.tagName == "corners" }.getAttributeNS(android, "radius"))
+    }
+
+    @Test fun `progress panel pipeline step row pins`() {
+        val android = "http://schemas.android.com/apk/res/android"
+        val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+        fun elements(file: File) = parser.parse(file).getElementsByTagName("*").let { nodes ->
+            (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }
+        }
+        val form = elements(File(resDir, "layout/screen_form.xml"))
+        fun byId(id: String) = form.first { it.getAttributeNS(android, "id") == "@+id/$id" }
+        val container = byId("steps_pipeline")
+        assertEquals("steps_pipeline is a horizontal row", "LinearLayout", container.tagName)
+        assertEquals("horizontal", "horizontal", container.getAttributeNS(android, "orientation"))
+        val stepIds = (0..5).map { "txt_step_$it" }
+        assertEquals("six step labels in order", stepIds, form.mapNotNull { el ->
+            el.getAttributeNS(android, "id").substringAfter('/', "").takeIf { it in stepIds }
+        })
+        for (id in stepIds) {
+            assertEquals("$id is a TextView", "TextView", byId(id).tagName)
+            assertEquals("$id starts as todo onSurfaceVariant", "?attr/colorOnSurfaceVariant", byId(id).getAttributeNS(android, "textColor"))
+        }
+        val stringsDoc = parser.parse(File(resDir, "values/strings.xml"))
+        val arrays = stringsDoc.getElementsByTagName("string-array")
+        val steps = (0 until arrays.length).map { arrays.item(it) as org.w3c.dom.Element }
+            .first { it.getAttribute("name") == "pipeline_steps" }
+        val items = steps.getElementsByTagName("item").let { nodes ->
+            (0 until nodes.length).map { nodes.item(it).textContent.trim() }
+        }
+        assertEquals("pipeline_steps truthful order", listOf("Read", "Validate", "Patch", "Rebuild", "Verify", "Sign"), items)
+        assertTrue("screen_form includes the log terminal", File(resDir, "layout/screen_form.xml").readText().contains("@layout/view_log_terminal_panel"))
+        assertEquals("btn_cancel_run 48dp target", "48dp", byId("btn_cancel_run").getAttributeNS(android, "minHeight"))
     }
 
     @Test fun `log terminal panel starts gone and joins both host screens`() {
