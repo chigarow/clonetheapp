@@ -735,6 +735,12 @@ class MainActivity : AppCompatActivity() {
         val searchView = findViewById<SearchView>(R.id.search_view_home)
         homeSearchView = searchView
         searchView.setupWithSearchBar(searchBar)
+        searchView.setAutoShowKeyboard(false)
+        searchView.addTransitionListener { _, _, newState ->
+            searchBar.visibility = searchBarVisibility(
+                newState == SearchView.TransitionState.SHOWING || newState == SearchView.TransitionState.SHOWN,
+            )
+        }
         searchView.editText.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -951,6 +957,10 @@ internal fun homeMode(chipId: Int): HomeMode =
     if (chipId == R.id.chip_mode_files) HomeMode.Files else HomeMode.Apps
 
 internal fun searchVisible(mode: HomeMode): Boolean = mode == HomeMode.Apps
+
+/** Gate ruling: one search affordance at a time; the pill hides while shown or showing. */
+internal fun searchBarVisibility(searchShown: Boolean): Int =
+    if (searchShown) View.GONE else View.VISIBLE
 
 internal fun homeBackAction(searchShowing: Boolean, historyShown: Boolean): HomeBackAction = when {
     searchShowing -> HomeBackAction.CollapseSearch

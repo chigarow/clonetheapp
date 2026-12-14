@@ -1,5 +1,6 @@
 package com.clonetheapp.ui
 
+import android.view.View
 import com.clonetheapp.adapters.AppEntry
 import com.clonetheapp.adapters.CloneHistoryStore
 import com.clonetheapp.adapters.ExportOutcome
@@ -369,6 +370,12 @@ class MainActivityWiringTest {
     }
 
     @Test
+    fun `search bar hides while the search view is shown and returns when hidden`() {
+        assertEquals(View.GONE, searchBarVisibility(searchShown = true))
+        assertEquals(View.VISIBLE, searchBarVisibility(searchShown = false))
+    }
+
+    @Test
     fun `idle search expand shows without focus steal or IME`() {
         val source = sequenceOf(
             File("src/main/java/com/clonetheapp/ui/MainActivity.kt"),
@@ -379,6 +386,7 @@ class MainActivityWiringTest {
         assertTrue("idle expand must post the clearFocus", source.contains(".post {"))
         assertFalse("code must never request focus for the idle expand", source.contains("requestFocusAndShowKeyboard"))
         assertFalse("code must never requestFocus on the home search", source.contains("homeSearchView?.requestFocus"))
+        assertTrue("programmatic show must never auto-raise the IME (D1)", source.contains("setAutoShowKeyboard(false)"))
     }
 
     private class MutableInstalled(var entries: List<AppEntry>) : InstalledAppsAdapter {
