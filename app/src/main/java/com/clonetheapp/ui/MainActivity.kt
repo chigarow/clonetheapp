@@ -414,10 +414,8 @@ class MainActivity : AppCompatActivity() {
         storage.visibility = View.GONE
         // F3: reset the terminal; only a result carrying a run trail shows it again.
         findViewById<View>(R.id.log_terminal_scroll).visibility = View.GONE
-        // ponytail: getIdentifier over a generated 42-entry string map; a
-        // static when-map is only worth it if lint ever flags this site.
         fun codeText(code: ErrorCode) =
-            getString(resources.getIdentifier("err_${code.name}", "string", packageName))
+            errorCodeText(code.name, ::lookupErrorId) { id -> getString(id) }
         when (state) {
             is CloneState.InstallPending -> {
                 title.setText(R.string.installing)
@@ -464,6 +462,10 @@ class MainActivity : AppCompatActivity() {
             else -> Unit
         }
     }
+
+    /** Task 8: the ONLY getIdentifier site; a missing resource maps to null so the pure fallback applies. */
+    private fun lookupErrorId(name: String): Int? =
+        resources.getIdentifier(name, "string", packageName).takeIf { it != 0 }
 
     private fun artifactLine(artifact: CloneArtifact): String = when (artifact) {
         is CloneArtifact.SingleApk -> artifact.file.path
@@ -598,3 +600,13 @@ internal fun probeFrom(base: MemberFacts?, deviceApi: Int, freeBytes: Long, inst
 /** B1: unique per-run scratch under the cache dir; UUID names keep overlapping runs disjoint. */
 internal fun newRunDir(cacheDir: File): File =
     File(cacheDir, "pipeline-run-" + UUID.randomUUID()).apply { mkdirs() }
+
+/**
+ * Task 8: user-facing text for [codeName] via its `err_<CODE>` resource.
+ * A missing id (null or 0) degrades to the code name itself; [resolve]
+ * (production `getString`) is never called with 0.
+ */
+internal fun errorCodeText(codeName: String, lookup: (String) -> Int?, resolve: (Int) -> String): String {
+    val id = lookup("err_$codeName")
+    return if (id == null || id == 0) codeName else resolve(id)
+}
