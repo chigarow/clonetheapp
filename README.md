@@ -19,6 +19,7 @@
 | ![Result, 200% font](screenshots/result-font200.png) <br>Result, 200% font | ![History, 200% font](screenshots/history-font200.png) <br>History, 200% font | ![Key backup, 200% font](screenshots/key-backup-font200.png) <br>Key backup, 200% font |
 | ![Home, landscape](screenshots/home-landscape.png) <br>Home, landscape | ![App picker, landscape](screenshots/picker-landscape.png) <br>App picker, landscape | ![Clone form, landscape](screenshots/form-landscape.png) <br>Clone form, landscape |
 | ![History, landscape](screenshots/history-landscape.png) <br>History, landscape | ![Result, landscape](screenshots/result-landscape.png) <br>Result, landscape | ![From APK file, system picker](screenshots/saf-entry.png) <br>From APK file, system picker |
+| ![Settings](screenshots/settings.png) <br>Settings | | |
 
 clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity, rebuilds each member with correct alignment, re-signs everything with a persistent key, and hands you a installable clone under a new package name. No server, no account, no network.
 
@@ -32,6 +33,7 @@ clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity,
 - **Re-installable exports**: keep or export clones as flat `.apks` archives that reinstall unchanged (and install in [SAI](https://github.com/Aefyr/SAI))
 - **Lightweight**: Kotlin + coroutines, Material Components `1.14.0` + AppCompat `1.8.0` with their required AndroidX closure, and AOSP `apksig` + `apkzlib` runtime closures only
 - **Home landing and dedicated picker (v1.6)**: the home screen is a landing page with the app name, a hero, Clone an app / From APK file / History actions and the three most recent clones; Clone an app opens a picker that lists launchable apps only with a plain search field (clear button), mode chips and file cards, and system components no longer appear in the list
+- **Persistent bottom dock (v1.6)**: Home / Clone / History / Settings live in a persistent bottom dock with an animated selection pill on the landing, picker, history and Settings screens (hidden on the clone form and result); the dock is the chrome on those screens, so their toolbars are title-only with no back arrow, and the Settings screen carries the output folder and key backup entries
 - **Dark-only Material 3 UI**: v1.6 landing and picker, plus the v1.5 clone-form summary card with auto-suggested names and inline validation, truthful six-step pipeline visualization, tonal result and structured error cards, history rows with status pills for install and update states (plain-text labels when there is nothing to act on), and security-card key backup; verified at 200% font scale and in landscape, and property-checked by four gated Tear models
 
 ## How it works
