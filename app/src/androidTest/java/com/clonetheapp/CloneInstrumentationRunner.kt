@@ -40,6 +40,9 @@ class CloneInstrumentationRunner : Instrumentation() {
             Case("InstallAdapterDeviceTest.runFailureMappingIsTyped") {
                 InstallAdapterDeviceTest().runFailureMappingIsTyped(runner, target)
             },
+            Case("LaunchIntentDeviceTest.runLaunchIntentResolvesLauncherAndFlags") {
+                LaunchIntentDeviceTest().runLaunchIntentResolvesLauncherAndFlags(runner, target)
+            },
         )
         val stream = StringBuilder("clonetheapp device gate: ${cases.size} tests\n")
         var failures = 0
