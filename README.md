@@ -39,17 +39,25 @@ clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity,
 ## How it works
 
 ```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#0B0F14", "primaryTextColor": "#E6EDF3", "primaryBorderColor": "#2DD4BE", "lineColor": "#475569"}, "flowchart": {"wrappingWidth": 300}}}%%
 flowchart TD
-    IN["Input<br/>APK · XAPK · APKM · .apks · installed app"] --> READ["Container reader"]
-    READ --> VALID["ApkSet validation"]
-    VALID --> PATCH["Manifest patch (allowlist)"]
-    PATCH --> REBUILD["ZIP rebuild (aligned)"]
-    REBUILD --> SIGN["Sign"]
-    SIGN --> VERIFY["Verify"]
-    VERIFY --> OUT["Clone output<br/>.apk / .apks"]
-    OUT --> INSTALL["Install"]
-    OUT --> EXPORT["Export"]
-    OUT --> KEEP["Keep"]
+    IN("Input<br/>APK · XAPK · APKM<br/>.apks · installed app") --> READ("Container reader")
+    READ --> VALID("ApkSet validation")
+    VALID --> PATCH("Manifest patch (allowlist)")
+    PATCH --> REBUILD("ZIP rebuild (aligned)")
+    REBUILD --> SIGN("Sign")
+    SIGN --> VERIFY("Verify")
+    VERIFY --> OUT("Clone output<br/>.apk / .apks")
+    OUT --> INSTALL(["Install"])
+    OUT --> EXPORT(["Export"])
+    OUT --> KEEP(["Keep"])
+
+    classDef io fill:#1B0630,stroke:#A855F7,color:#E9D5FF,stroke-width:1.5px;
+    classDef step fill:#0B0F14,stroke:#2DD4BE,color:#E6EDF3,stroke-width:1.5px;
+    classDef action fill:#2DD4BE,stroke:#2DD4BE,color:#0B0F14,font-weight:bold;
+    class IN,OUT io;
+    class READ,VALID,PATCH,REBUILD,SIGN,VERIFY step;
+    class INSTALL,EXPORT,KEEP action;
 ```
 
 Each failure is a typed error code with a human message: unsupported inputs (OBB payloads, encrypted APKM, `sharedUserId`) are rejected precisely, never silently.
