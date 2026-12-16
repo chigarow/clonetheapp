@@ -28,6 +28,8 @@
     <string name="installing">Installing clone...</string>
     <string name="result_ready">Clone ready</string>
     <string name="result_failed">Clone failed</string>
+    <string name="result_no_launcher">Installed, but this clone has no launchable screen.</string>
+    <string name="open_clone">Open</string>
     <string name="install_clone">Install clone</string>
     <string name="keep_device">Keep on device</string>
     <string name="export_archive">Export archive</string>

@@ -293,6 +293,13 @@ class MainActivity : AppCompatActivity() {
         vm.onUpdate = { runOnUiThread { render() } }
         // The VM marshals this to main; the store fires it from the io worker.
         vm.onOutputRevoked = { AndroidOutputStore.revokedPrompt(this, output) }
+        // Task 2: runs on EVERY recreation; rebinding never resets the retained VM's
+        // openInFlightPkgs or cloneLaunchState (a reset would allow a double launch).
+        vm.onOpenRequested = { pkg, intent ->
+            val asIntent = intent as? Intent
+            if (asIntent == null) vm.onOpenLaunchFailed(pkg)
+            else runCatching { startActivity(asIntent) }.onFailure { vm.onOpenLaunchFailed(pkg) }
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -515,6 +522,7 @@ class MainActivity : AppCompatActivity() {
                 })
             }
             else -> {
+                findViewById<Button>(R.id.btn_open).setOnClickListener { vm.openClone() }
                 findViewById<Button>(R.id.btn_install).setOnClickListener { vm.install() }
                 findViewById<Button>(R.id.btn_keep).setOnClickListener { vm.keep() }
                 findViewById<Button>(R.id.btn_export).setOnClickListener { vm.export() }
@@ -700,6 +708,9 @@ class MainActivity : AppCompatActivity() {
         installProgress.visibility = if (installProgressVisible(state)) View.VISIBLE else View.GONE
         block.visibility = View.GONE
         storage.visibility = View.GONE
+        // Task 2: the Open CTA and hint reset on EVERY render; only the Done branch may show them.
+        findViewById<Button>(R.id.btn_open).visibility = View.GONE
+        findViewById<TextView>(R.id.txt_result_open_hint).visibility = View.GONE
         // F3: reset the terminal; only a result carrying a run trail shows it again.
         findViewById<View>(R.id.log_terminal_scroll).visibility = View.GONE
         fun codeText(code: ErrorCode) =
@@ -721,6 +732,11 @@ class MainActivity : AppCompatActivity() {
             is CloneState.Done -> {
                 title.setText(R.string.result_ready)
                 buttons.forEach { it.visibility = View.VISIBLE; it.isEnabled = true }
+                // Task 2: Open + retry + hint derive from launch ground truth and the blocker.
+                val openViews = openActionViews(vm.cloneLaunchState, state.installBlockedBy)
+                findViewById<Button>(R.id.btn_install).visibility = openViews.install
+                findViewById<Button>(R.id.btn_open).visibility = openViews.open
+                findViewById<TextView>(R.id.txt_result_open_hint).visibility = openViews.noLauncherHint
                 // B6: an export pick in flight keeps its control disabled until the callback.
                 findViewById<Button>(R.id.btn_export).isEnabled = !vm.exportInFlight
                 // A10: additive "(verified installed)" suffix; the 42 err_* strings are untouched.
@@ -1052,6 +1068,20 @@ internal fun resultBannerColor(state: CloneState): Int = when (state) {
     is CloneState.Done -> com.google.android.material.R.attr.colorPrimaryContainer
     is CloneState.Failed -> com.google.android.material.R.attr.colorErrorContainer
     else -> 0
+}
+
+/** Task 2: result Open CTA visibilities (open, install, noLauncherHint); applied ONLY in renderResult's Done branch. */
+internal data class OpenActionViews(val open: Int, val install: Int, val noLauncherHint: Int)
+
+/** Task 2: a blocked install never loses the Install retry control (council beta). */
+internal fun openActionViews(launch: CloneLaunchState, blockedBy: ErrorCode? = null): OpenActionViews = when {
+    launch == CloneLaunchState.LAUNCHABLE && blockedBy == null ->
+        OpenActionViews(View.VISIBLE, View.GONE, View.GONE)
+    launch == CloneLaunchState.LAUNCHABLE ->
+        OpenActionViews(View.VISIBLE, View.VISIBLE, View.GONE)
+    launch == CloneLaunchState.INSTALLED_UNLAUNCHABLE ->
+        OpenActionViews(View.GONE, View.VISIBLE, View.VISIBLE)
+    else -> OpenActionViews(View.GONE, View.VISIBLE, View.GONE)
 }
 
 /** B5: installed-clone facts; [signerKeyId] null = unknown (empty history / multiple signers). */
