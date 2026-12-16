@@ -277,6 +277,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Task 4: re-arm the open control and invalidate pending opens on every
+        // resume, unconditionally; then reload rows only while history shows.
+        vm.refreshCloneLaunchState()
+        if (historyReloadActive(currentScreen)) vm.loadHistory()
         // Stale-list fix: re-query off-main on every return to Home, preserving query.
         if (homeRefreshActive(currentScreen)) refreshHomeApps()
     }
@@ -1174,6 +1178,9 @@ internal fun dockIndexFor(screen: Int): Int = when (screen) {
 /** v1.6: both home screens refresh their listings on resume. */
 internal fun homeRefreshActive(screen: Int): Boolean =
     screen == R.layout.screen_home || screen == R.layout.screen_picker
+
+/** v1.7 Task 4: history rows reload on resume only while the history screen shows. */
+internal fun historyReloadActive(screen: Int): Boolean = screen == R.layout.screen_history
 
 /** v1.6 Task 2 (D4): recent strip is hidden when the loaded history list is empty. */
 internal fun recentStripVisibility(rows: List<HistoryRowModel>): Int =

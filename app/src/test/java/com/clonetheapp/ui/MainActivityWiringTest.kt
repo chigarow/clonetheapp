@@ -731,6 +731,30 @@ class MainActivityWiringTest {
     }
 
     @Test
+    fun `history reload is active only on history and resume re syncs launch state first`() {
+        assertTrue(historyReloadActive(com.clonetheapp.R.layout.screen_history))
+        for (screen in listOf(
+            com.clonetheapp.R.layout.screen_home,
+            com.clonetheapp.R.layout.screen_picker,
+            com.clonetheapp.R.layout.screen_form,
+            com.clonetheapp.R.layout.screen_result,
+            com.clonetheapp.R.layout.screen_settings,
+        )) {
+            assertFalse("screen $screen must not reload history on resume", historyReloadActive(screen))
+        }
+        val onResume = sourceBlock(mainActivitySource(), "override fun onResume()")
+        val refreshAt = onResume.indexOf("vm.refreshCloneLaunchState()")
+        val historyAt = onResume.indexOf("vm.loadHistory()")
+        assertTrue("onResume must call refreshCloneLaunchState", refreshAt >= 0)
+        assertTrue("onResume must reload history", historyAt >= 0)
+        assertTrue("launch refresh must come before the history reload", refreshAt < historyAt)
+        assertTrue("onResume must gate loadHistory on historyReloadActive",
+            onResume.contains("historyReloadActive(currentScreen)"))
+        assertTrue("onResume must keep the home refresh gate",
+            onResume.contains("homeRefreshActive(currentScreen)"))
+    }
+
+    @Test
     fun `reconciled suffix renders on the done artifact line`() {
         assertEquals(
             "/fake/Photos.apks (2 members) (verified installed)",
