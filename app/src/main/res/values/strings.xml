@@ -114,6 +114,7 @@
     <string name="history_reinstall_started">Reinstalling…</string>
     <string name="history_reinstall_failed">Install did not complete</string>
     <string name="history_reinstall_unavailable">Stored clone file is unavailable.</string>
+    <string name="history_reinstall_done">Clone reinstalled</string>
     <string name="history_delete_entry">Delete entry</string>
     <string name="history_select_all">Select all</string>
     <string name="history_delete_menu">Delete</string>

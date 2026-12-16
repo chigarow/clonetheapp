@@ -64,6 +64,9 @@ sealed interface HistoryNotice {
     data object ReinstallStarted : HistoryNotice
     data class UserAction(val sender: IntentSender?) : HistoryNotice
     data class ReinstallFailed(val code: ErrorCode?) : HistoryNotice
+
+    /** v1.7 Task 3: success carries PM-ground-truth launch readiness for the Open action. */
+    data class ReinstallSucceeded(val clonePackage: String, val canOpen: Boolean) : HistoryNotice
 }
 
 /**
@@ -1018,6 +1021,11 @@ class CloneViewModel(
                         scope.launch(ioDispatcher) {
                             if (installGeneration != gen) return@launch
                             val reconciled = reconciler.reconcile(episodeEntry.clonePackage, intent, outcome)
+                            // Task 3: canOpen is a CAPTURED VAL on IO (ground truth read
+                            // off main), never a read of the retained cloneLaunchState.
+                            val canOpen = reconciled is InstallOutcome.Success &&
+                                runCatching { installedApps.launchIntent(episodeEntry.clonePackage) }
+                                    .getOrNull() != null
                             scope.launch {
                                 if (disposed || installGeneration != gen) return@launch
                                 val succeeded = reconciled is InstallOutcome.Success
@@ -1034,6 +1042,8 @@ class CloneViewModel(
                                 loadHistory()
                                 if (!succeeded) {
                                     postHistoryNotice(HistoryNotice.ReinstallFailed((reconciled as? InstallOutcome.Failed)?.code))
+                                } else {
+                                    postHistoryNotice(HistoryNotice.ReinstallSucceeded(episodeEntry.clonePackage, canOpen))
                                 }
                             }
                         }

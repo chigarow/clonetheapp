@@ -438,6 +438,17 @@ class MainActivity : AppCompatActivity() {
                             }
                             Snackbar.make(anchor, text, Snackbar.LENGTH_LONG).show()
                         }
+                        is HistoryNotice.ReinstallSucceeded -> {
+                            val snackbar = Snackbar.make(
+                                anchor,
+                                R.string.history_reinstall_done,
+                                Snackbar.LENGTH_LONG,
+                            )
+                            if (notice.canOpen) {
+                                snackbar.setAction(R.string.open_clone) { vm.openClone(notice.clonePackage) }
+                            }
+                            snackbar.show()
+                        }
                     }
                 }
                 findViewById<Button>(R.id.btn_history_clear).setOnClickListener { confirmClearHistory() }

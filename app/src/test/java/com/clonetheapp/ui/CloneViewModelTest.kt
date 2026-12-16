@@ -3588,6 +3588,112 @@ class CloneViewModelTest {
         assertEquals("the install completion refreshes the launch state", CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
     }
 
+    // --- v1.7 Task 3: history reinstall success notice ---
+
+    @Test fun `a successful reinstall posts a can open notice`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val launchVm = vm(
+            install = CapturingInstall(),
+            output = FakeStoredOutput(storeDir),
+            installed = FakeInstalled(
+                installedPackages = setOf("com.foo2"),
+                launchablePackages = setOf("com.foo2"),
+            ),
+            history = ListingHistory(listOf(entry)),
+        )
+        val launchNotices = mutableListOf<HistoryNotice>()
+        launchVm.onHistoryMessage = { launchNotices += it }
+
+        launchVm.reinstall(entry)
+
+        assertTrue(
+            "the existing start notice still posts: $launchNotices",
+            launchNotices.any { it == HistoryNotice.ReinstallStarted },
+        )
+        assertEquals(
+            "a launchable clone offers the open action: $launchNotices",
+            HistoryNotice.ReinstallSucceeded("com.foo2", canOpen = true),
+            launchNotices.filterIsInstance<HistoryNotice.ReinstallSucceeded>().single(),
+        )
+
+        val plainVm = vm(
+            install = CapturingInstall(),
+            output = FakeStoredOutput(storeDir),
+            installed = FakeInstalled(installedPackages = setOf("com.foo2")), // installed, no launcher
+            history = ListingHistory(listOf(entry)),
+        )
+        val plainNotices = mutableListOf<HistoryNotice>()
+        plainVm.onHistoryMessage = { plainNotices += it }
+
+        plainVm.reinstall(entry)
+
+        assertEquals(
+            "an unlaunchable clone posts canOpen false: $plainNotices",
+            HistoryNotice.ReinstallSucceeded("com.foo2", canOpen = false),
+            plainNotices.filterIsInstance<HistoryNotice.ReinstallSucceeded>().single(),
+        )
+    }
+
+    @Test fun `a failed reinstall posts ReinstallStarted then ReinstallFailed and never ReinstallSucceeded`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val entry = reinstallEntry(artifactFile = "clone.apk")
+        val vm = vm(
+            install = CapturingInstall(InstallOutcome.Failed(ErrorCode.INSTALL_SESSION_FAILED)),
+            output = FakeStoredOutput(storeDir),
+            installed = FakeInstalled(installedPackages = setOf("com.foo")), // the clone is absent
+            history = ListingHistory(listOf(entry)),
+        )
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+
+        vm.reinstall(entry)
+
+        assertEquals(
+            "started then failed, in order: $notices",
+            listOf(
+                HistoryNotice.ReinstallStarted,
+                HistoryNotice.ReinstallFailed(ErrorCode.INSTALL_SESSION_FAILED),
+            ),
+            notices,
+        )
+        assertTrue("a failed reinstall never posts success", notices.none { it is HistoryNotice.ReinstallSucceeded })
+    }
+
+    @Test fun `reinstall success preserves the active query and sort`() {
+        val storeDir = fakeStoreDir()
+        File(storeDir, "clone.apk").writeBytes(byteArrayOf(1))
+        val entry = reinstallEntry(artifactFile = "clone.apk") // Photos 2
+        val other = reinstallEntry(clone = "com.foo3", artifactFile = "two.apk")
+            .copy(originalLabel = "Music", labelLiteral = "Music 2")
+        val history = ListingHistory(listOf(entry, other))
+        val vm = vm(
+            install = CapturingInstall(),
+            output = FakeStoredOutput(storeDir),
+            installed = FakeInstalled(installedPackages = setOf("com.foo2", "com.foo3")),
+            history = history,
+        )
+        val notices = mutableListOf<HistoryNotice>()
+        vm.onHistoryMessage = { notices += it }
+        vm.loadHistory()
+        awaitTrue(2_000) { vm.historyRows.size == 2 }
+        vm.setHistoryQuery("photos")
+        vm.setHistorySort(HistorySort.NameAz)
+        assertEquals(listOf("com.foo2"), vm.historyRows.map { it.entry.clonePackage })
+
+        vm.reinstall(entry)
+
+        assertTrue(
+            "the success notice must post: $notices",
+            notices.any { it is HistoryNotice.ReinstallSucceeded },
+        )
+        assertEquals("the query survives the success reload", "photos", vm.historyQuery)
+        assertEquals("the sort survives the success reload", HistorySort.NameAz, vm.historySort)
+        awaitTrue(2_000) { vm.historyRows.map { it.entry.clonePackage } == listOf("com.foo2") }
+    }
+
     private fun CloneArtifact.outermost(): File = when (this) {
         is CloneArtifact.SingleApk -> file
         is CloneArtifact.ApksArchive -> file
