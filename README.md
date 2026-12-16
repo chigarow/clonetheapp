@@ -38,10 +38,18 @@ clonetheapp reads an app's APK or split-APK set, rewrites its manifest identity,
 
 ## How it works
 
-```
-input -> container reader -> ApkSet validation
-      -> manifest patch (allowlist) -> zip rebuild (aligned)
-      -> sign -> verify -> .apk / .apks -> Install / Export / Keep
+```mermaid
+flowchart TD
+    IN["Input<br/>APK · XAPK · APKM · .apks · installed app"] --> READ["Container reader"]
+    READ --> VALID["ApkSet validation"]
+    VALID --> PATCH["Manifest patch (allowlist)"]
+    PATCH --> REBUILD["ZIP rebuild (aligned)"]
+    REBUILD --> SIGN["Sign"]
+    SIGN --> VERIFY["Verify"]
+    VERIFY --> OUT["Clone output<br/>.apk / .apks"]
+    OUT --> INSTALL["Install"]
+    OUT --> EXPORT["Export"]
+    OUT --> KEEP["Keep"]
 ```
 
 Each failure is a typed error code with a human message: unsupported inputs (OBB payloads, encrypted APKM, `sharedUserId`) are rejected precisely, never silently.
