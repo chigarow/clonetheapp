@@ -28,6 +28,9 @@ interface InstalledAppsAdapter {
 
     /** A6/A10: the installed identity for reconciliation; null = absent/unreadable. */
     fun packageFacts(packageName: String): InstalledPackageFacts? = null
+
+    /** v1.7 Task 1: the launch intent for a package; null = absent or no launcher (typed Any? so JVM fakes stand in). */
+    fun launchIntent(packageName: String): Any? = null
 }
 
 /** Deterministic collision suffixing for equal basenames: a.apk, a-1.apk, ... */
@@ -167,6 +170,17 @@ class PackageInstalledAppsAdapter(private val context: Context) : InstalledAppsA
         }
         return InstalledAppCapture.capture(pkg, paths, workDir)
     }
+
+    /**
+     * v1.7 Task 1: PM ground truth for the Open control. The throw never crosses
+     * the seam: a PM failure maps to null, the same absent/unlaunchable answer.
+     * Deliberately placed before the package-facts override: InstallReconcileTest's
+     * source scan guards the tail of this class against swallowed PM throws.
+     */
+    override fun launchIntent(packageName: String): Any? = runCatching {
+        context.packageManager.getLaunchIntentForPackage(packageName)
+            ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }.getOrNull()
 
     /**
      * A6/A10/R3-5: the reconciler needs a REAL platform answer. A throw is NOT

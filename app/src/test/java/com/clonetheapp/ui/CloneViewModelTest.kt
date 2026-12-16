@@ -3365,6 +3365,229 @@ class CloneViewModelTest {
         assertFalse(vm.reinstallActive)
     }
 
+    // --- v1.7 Task 1: launch state + debounced open ---
+
+    @Test fun `open delivers the launch intent once and a double tap is debounced`() {
+        val fake = FakeInstalled(installedPackages = setOf("com.foo2"), launchablePackages = setOf("com.foo2"))
+        val vm = vm(installed = fake)
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.refreshCloneLaunchState()
+        assertEquals("the done episode must be launchable", CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+
+        vm.openClone()
+        vm.openClone() // double tap while the first open is still latched
+
+        assertEquals("exactly one launch per guard cycle", 1, deliveries.size)
+        assertTrue("the guard must latch the package", vm.openInFlight)
+
+        vm.refreshCloneLaunchState() // re-arms: bumps the epoch, clears the guard, republishes
+        vm.openClone()
+
+        assertEquals("a re-armed control delivers again", 2, deliveries.size)
+    }
+
+    @Test fun `an interleaved open sync open stays debounced`() {
+        val io = QueuingDispatcher()
+        val fake = FakeInstalled(installedPackages = setOf("com.foo2"), launchablePackages = setOf("com.foo2"))
+        val vm = vm(installed = fake, ioDispatcher = io)
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+        vm.pickSource()
+        io.flushAll() // init sweep + history load + FilePicked land
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        io.flushAll() // the Succeeded refresh publishes LAUNCHABLE
+        assertEquals(CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+
+        vm.openClone() // #1 latches against epoch E, its hop queues
+        vm.refreshCloneLaunchState() // bumps to E+1, clears the guard, hop queues
+        vm.openClone() // #2 latches against E+1, its hop queues
+        io.flushAll() // queue order: open #1, refresh, open #2
+
+        assertEquals("the stale open hop must not deliver", 1, deliveries.size)
+        assertTrue("the newest open stays latched", vm.openInFlight)
+        assertEquals(setOf("com.foo2"), vm.openInFlightPackages)
+        assertEquals("the refresh hop publishes", CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+    }
+
+    @Test fun `open is a no-op and the done state reports installed unlaunchable when no launcher exists`() {
+        val fake = FakeInstalled(installedPackages = setOf("com.foo2")) // installed, no launcher
+        val vm = vm(installed = fake)
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.refreshCloneLaunchState()
+
+        assertEquals("facts without a launcher are unlaunchable", CloneLaunchState.INSTALLED_UNLAUNCHABLE, vm.cloneLaunchState)
+        assertFalse("the null resolve must not latch the guard", vm.openInFlight)
+
+        vm.openClone()
+
+        assertEquals("a blocked open never delivers", 0, deliveries.size)
+        assertFalse(vm.openInFlight)
+    }
+
+    @Test fun `refresh after an external uninstall reports absent`() {
+        val installed = mutableSetOf("com.foo2")
+        val launchable = mutableSetOf("com.foo2")
+        val vm = vm(installed = FakeInstalled(installedPackages = installed, launchablePackages = launchable))
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.refreshCloneLaunchState()
+        assertEquals(CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+
+        installed.clear()
+        launchable.clear() // the clone vanished while the app was backgrounded
+        vm.refreshCloneLaunchState()
+
+        assertEquals("a vanished clone reports absent", CloneLaunchState.ABSENT, vm.cloneLaunchState)
+        vm.openClone()
+        assertEquals("an absent clone never delivers", 0, deliveries.size)
+    }
+
+    @Test fun `a failed open launch re-arms the control and re-syncs`() {
+        val installed = mutableSetOf("com.foo2")
+        val launchable = mutableSetOf("com.foo2")
+        val vm = vm(installed = FakeInstalled(installedPackages = installed, launchablePackages = launchable))
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        vm.openClone()
+        assertEquals(1, deliveries.size)
+        assertTrue(vm.openInFlight)
+
+        launchable.clear() // the launch screen is gone; the package stays installed
+        vm.onOpenLaunchFailed("com.foo2")
+
+        assertFalse("the failure must re-arm the guard", vm.openInFlight)
+        assertEquals("the failure re-syncs against PackageManager", CloneLaunchState.INSTALLED_UNLAUNCHABLE, vm.cloneLaunchState)
+    }
+
+    @Test fun `a failed history open never overwrites the result launch state`() {
+        val fake = FakeInstalled(
+            installedPackages = setOf("com.foo2", "com.other"),
+            launchablePackages = setOf("com.foo2", "com.other"),
+        )
+        val vm = vm(installed = fake)
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals(CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+
+        vm.openClone("com.other")
+        assertEquals(listOf("com.other"), deliveries)
+        assertTrue(vm.openInFlight)
+
+        vm.onOpenLaunchFailed("com.other")
+
+        assertFalse("the history guard is cleared", vm.openInFlight)
+        assertEquals("the result episode keeps its launch state", CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+    }
+
+    @Test fun `an explicit history open delivers that package even when no episode is active`() {
+        val fake = FakeInstalled(launchablePackages = setOf("com.other"))
+        val vm = vm(installed = fake)
+        val deliveries = mutableListOf<Pair<String, Any>>()
+        vm.onOpenRequested = { pkg, intent -> deliveries += pkg to intent }
+
+        vm.openClone("com.other")
+
+        assertEquals(listOf("com.other" to "intent:com.other"), deliveries)
+        assertTrue(vm.openInFlight)
+    }
+
+    @Test fun `two different history opens back to back both deliver`() {
+        val io = QueuingDispatcher()
+        val fake = FakeInstalled(launchablePackages = setOf("com.other1", "com.other2"))
+        val vm = vm(installed = fake, ioDispatcher = io)
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+
+        vm.openClone("com.other1") // hop queued while epoch E is current
+        vm.openClone("com.other2") // a distinct package must not be blocked
+        io.flushAll()
+
+        assertEquals("both hops land against the unbumped epoch", listOf("com.other1", "com.other2"), deliveries)
+        assertEquals(setOf("com.other1", "com.other2"), vm.openInFlightPackages)
+    }
+
+    @Test fun `an open in flight dies when its episode ends`() {
+        val io = QueuingDispatcher()
+        val fake = FakeInstalled(installedPackages = setOf("com.foo2"), launchablePackages = setOf("com.foo2"))
+        val vm = vm(installed = fake, ioDispatcher = io)
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+        vm.pickSource()
+        io.flushAll()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        io.flushAll()
+        assertEquals(CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+
+        vm.openClone() // hop queued against epoch E
+        vm.cancel() // the episode hook resets and invalidates the pending open
+        assertEquals("cancel resets the launch state", CloneLaunchState.UNKNOWN, vm.cloneLaunchState)
+        assertFalse(vm.openInFlight)
+
+        vm.pickSource()
+        io.flushAll() // FilePicked lands (SourceReady) while A's hop dies stale
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        io.flushAll() // drain: A's stale hop + episode B's refresh
+
+        assertEquals("the dead episode must never deliver", 0, deliveries.size)
+        assertFalse("the guard must be free", vm.openInFlight)
+    }
+
+    @Test fun `a new clone episode never inherits the previous launch state`() {
+        val io = QueuingDispatcher()
+        val installed = mutableSetOf("com.foo2") // com.foo3 stays absent
+        val launchable = mutableSetOf("com.foo2")
+        val fake = FakeInstalled(installedPackages = installed, launchablePackages = launchable)
+        val vm = vm(installed = fake, ioDispatcher = io)
+        val deliveries = mutableListOf<String>()
+        vm.onOpenRequested = { pkg, _ -> deliveries += pkg }
+        vm.pickSource()
+        io.flushAll()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        io.flushAll()
+        assertEquals("episode A is launchable", CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+
+        vm.cancel()
+        assertEquals("cancel resets to unknown", CloneLaunchState.UNKNOWN, vm.cloneLaunchState)
+        vm.pickSource()
+        io.flushAll() // FilePicked lands
+        vm.submit("com.foo3", "Photos 3", keepOriginalLabel = false) // lands Done, queues the Succeeded refresh
+
+        assertEquals("the new episode starts unknown, never A's state", CloneLaunchState.UNKNOWN, vm.cloneLaunchState)
+        vm.openClone()
+        assertEquals("a gated open must not deliver", 0, deliveries.size)
+
+        io.flushAll() // the pending refresh resolves against the absent package
+        assertEquals("the refresh reports the new package absent", CloneLaunchState.ABSENT, vm.cloneLaunchState)
+    }
+
+    @Test fun `an install completion refreshes the launch state`() {
+        val installed = mutableSetOf("com.foo", "com.foo2")
+        val launchable = mutableSetOf<String>() // no launch screen yet
+        val fake = FakeInstalled(installedPackages = installed, launchablePackages = launchable)
+        val vm = vm(installed = fake)
+        assertEquals("a fresh view model starts unknown", CloneLaunchState.UNKNOWN, vm.cloneLaunchState)
+        vm.pickSource()
+        vm.submit("com.foo2", "Photos 2", keepOriginalLabel = false)
+        assertEquals("the done landing reports the installed clone unlaunchable", CloneLaunchState.INSTALLED_UNLAUNCHABLE, vm.cloneLaunchState)
+
+        launchable += "com.foo2" // the platform now offers a launch screen
+        vm.install()
+
+        assertEquals("the install completion refreshes the launch state", CloneLaunchState.LAUNCHABLE, vm.cloneLaunchState)
+    }
+
     private fun CloneArtifact.outermost(): File = when (this) {
         is CloneArtifact.SingleApk -> file
         is CloneArtifact.ApksArchive -> file

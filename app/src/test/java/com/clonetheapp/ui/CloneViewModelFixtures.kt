@@ -9,6 +9,7 @@ import com.clonetheapp.adapters.InstallAdapter
 import com.clonetheapp.adapters.InstallIntent
 import com.clonetheapp.adapters.InstallOutcome
 import com.clonetheapp.adapters.InstalledAppsAdapter
+import com.clonetheapp.adapters.InstalledPackageFacts
 import com.clonetheapp.adapters.KeyBackupManager
 import com.clonetheapp.adapters.OutputStore
 import com.clonetheapp.adapters.PickDelivery
@@ -34,8 +35,17 @@ internal class FakeSaf : SafAdapter {
         onPicked(PickDelivery(fixtureSummary, File("/fake/photos.apk"), displayName = "Photos"))
 }
 
-internal class FakeInstalled : InstalledAppsAdapter {
+internal class FakeInstalled(
+    val installedPackages: Set<String> = emptySet(),
+    val launchablePackages: Set<String> = emptySet(),
+) : InstalledAppsAdapter {
     override fun listInstalled() = listOf(AppEntry("Photos", "com.foo", isSplit = false, versionName = "1.0"))
+
+    override fun packageFacts(packageName: String): InstalledPackageFacts? =
+        if (packageName in installedPackages) InstalledPackageFacts(7, "aa", false) else null
+
+    override fun launchIntent(packageName: String): Any? =
+        if (packageName in launchablePackages) "intent:$packageName" else null
 }
 
 internal class FakeInstall : InstallAdapter {

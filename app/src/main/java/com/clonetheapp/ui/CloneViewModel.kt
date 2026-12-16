@@ -55,6 +55,9 @@ data class CloneSourceBinding(val file: File?, val installedPackage: String?)
 /** v1.6 D10/D14: the three home screens; history overlays and closes back to the remembered one. */
 enum class HomeScreen { LANDING, PICKER, SETTINGS }
 
+/** v1.7 Task 1: PM ground truth for the current clone package's launch readiness. */
+enum class CloneLaunchState { UNKNOWN, ABSENT, INSTALLED_UNLAUNCHABLE, LAUNCHABLE }
+
 /** One-shot notices for a history-screen reinstall episode. */
 sealed interface HistoryNotice {
     data class Unavailable(val entry: HistoryEntry) : HistoryNotice
@@ -166,6 +169,30 @@ class CloneViewModel(
     /** A7: a Keep/Export storage failure keeps Done; the shell surfaces this code and retries. */
     var storageError: ErrorCode? = null
         private set
+
+    /**
+     * v1.7 Task 1: ONE shared epoch for launch refresh + open IO. Bumped ONLY by
+     * refreshCloneLaunchState() entry and the dispatch episode hook; openClone
+     * captures without bumping (an open-entry bump would kill a distinct
+     * package's pending delivery). House convention: @Volatile Long.
+     */
+    @Volatile private var launchEpoch = 0L
+
+    /** v1.7 Task 1: the last non-stale PackageManager launch readiness. */
+    var cloneLaunchState: CloneLaunchState = CloneLaunchState.UNKNOWN
+        private set
+
+    /** v1.7 Task 1: package-scoped open guard; a distinct package proceeds while one is latched. */
+    private val openInFlightPkgs = mutableSetOf<String>()
+
+    /** v1.7 Task 1: true while any package's open is latched (one delivery per guard cycle). */
+    val openInFlight: Boolean get() = openInFlightPkgs.isNotEmpty()
+
+    /** v1.7 Task 1: snapshot of the latched packages (the tear host reads this accessor, not the private set). */
+    internal val openInFlightPackages: Set<String> get() = openInFlightPkgs.toSet()
+
+    /** v1.7 Task 1: delivers (clonePackage, launch intent) to the shell; null = nothing can consume a delivery. */
+    var onOpenRequested: ((String, Any) -> Unit)? = null
 
     /**
      * F3: bounded run-log snapshot of the current run; main-confined,
@@ -648,6 +675,77 @@ class CloneViewModel(
         return job
     }
 
+    /**
+     * v1.7 Task 1: re-arm the open guard, kill pending opens, and re-read
+     * PackageManager ground truth off main. Entry bumps the shared epoch ON MAIN
+     * synchronously (so every in-flight hop stale-dies, including in Idle) and
+     * clears the guard; the main hop re-checks disposed + epoch and returns
+     * WITHOUT touching anything when stale.
+     */
+    fun refreshCloneLaunchState() {
+        launchEpoch += 1
+        val captured = launchEpoch
+        openInFlightPkgs.clear()
+        val spec = activeSpec
+        if (spec == null) {
+            cloneLaunchState = CloneLaunchState.UNKNOWN
+            return
+        }
+        scope.launch(ioDispatcher) {
+            // A6/A10: PM reads are IO and each throw maps to null, never raw.
+            val facts = runCatching { installedApps.packageFacts(spec.clonePackage) }.getOrNull()
+            val intent = runCatching { installedApps.launchIntent(spec.clonePackage) }.getOrNull()
+            scope.launch {
+                if (disposed || launchEpoch != captured) return@launch
+                cloneLaunchState = when {
+                    intent != null -> CloneLaunchState.LAUNCHABLE
+                    facts != null -> CloneLaunchState.INSTALLED_UNLAUNCHABLE
+                    else -> CloneLaunchState.ABSENT
+                }
+                onUpdate?.invoke()
+            }
+        }
+    }
+
+    /**
+     * v1.7 Task 1: start the clone's launch intent through [onOpenRequested].
+     * The result path (null argument) needs a Done episode in LAUNCHABLE state;
+     * an explicit package (History) skips the state gate. No sink = no latch;
+     * a latched package debounces same-package taps while distinct packages
+     * proceed. The IO hop captures the epoch WITHOUT bumping; a stale hop (a
+     * newer re-arm or episode) returns without touching anything.
+     */
+    fun openClone(packageName: String? = null) {
+        val pkg = packageName ?: activeSpec?.clonePackage ?: return
+        if (packageName == null && (state !is CloneState.Done || cloneLaunchState != CloneLaunchState.LAUNCHABLE)) return
+        if (onOpenRequested == null) return // nothing can consume a delivery, so never latch
+        if (pkg in openInFlightPkgs) return // same-package debounce
+        openInFlightPkgs += pkg
+        val captured = launchEpoch
+        scope.launch(ioDispatcher) {
+            val intent = runCatching { installedApps.launchIntent(pkg) }.getOrNull()
+            scope.launch {
+                if (disposed || launchEpoch != captured) return@launch // stale hop: touch nothing
+                if (intent == null) {
+                    openInFlightPkgs -= pkg
+                    return@launch
+                }
+                onOpenRequested?.invoke(pkg, intent) // the package stays latched until the next re-arm
+            }
+        }
+    }
+
+    /**
+     * v1.7 Task 1: the shell's launch failure report. The guard clears ALWAYS;
+     * the re-sync runs only for the episode package (or the result path), so a
+     * History open failure never overwrites the Result episode's launch state.
+     */
+    fun onOpenLaunchFailed(packageName: String? = null) {
+        val pkg = packageName ?: activeSpec?.clonePackage
+        if (pkg != null) openInFlightPkgs -= pkg
+        if (packageName == null || packageName == activeSpec?.clonePackage) refreshCloneLaunchState()
+    }
+
     fun cancel() {
         clearRunLogs()
         updateCheckGen += 1
@@ -683,6 +781,7 @@ class CloneViewModel(
         releaseDurable()
         onUpdate = null
         onOutputRevoked = null
+        onOpenRequested = null
         scope.cancel()
     }
 
@@ -1152,6 +1251,17 @@ class CloneViewModel(
         // A dispatched state that leaves Idle hides History (the flag is Idle-only UI).
         // The backing field is set directly: dispatch ends with its own onUpdate.
         if (before is CloneState.Idle && current !is CloneState.Idle) showHistoryFlag = false
+        // v1.7 Task 1: episode-boundary hook. A landing that is NEITHER Done NOR
+        // InstallPending dies with its episode (state, guard, epoch); a Done
+        // landing on Succeeded/InstallCompleted re-syncs against PackageManager
+        // (gated to the Done landing so a stray terminal in Idle cannot publish).
+        if (current !is CloneState.Done && current !is CloneState.InstallPending) {
+            cloneLaunchState = CloneLaunchState.UNKNOWN
+            openInFlightPkgs.clear()
+            launchEpoch += 1
+        } else if (current is CloneState.Done && (event is CloneEvent.Succeeded || event is CloneEvent.InstallCompleted)) {
+            refreshCloneLaunchState()
+        }
         // Read AND null: a stale outcome can never write a later install episode.
         val outcome = installOutcome
         installOutcome = null
